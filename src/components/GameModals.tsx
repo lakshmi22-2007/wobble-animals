@@ -175,58 +175,64 @@ export const GameModals: React.FC<GameModalsProps> = ({
     return (
       <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between items-center p-5 md:p-7">
         {/* Top Banner — leaves the live 3D stepped podium completely unobstructed */}
-        <div className="rounded-3xl bg-[#18283b]/88 px-8 py-3 text-center text-white shadow-xl flex items-center gap-4">
-          <Trophy className="w-8 h-8 text-[#ffe454] shrink-0" />
+        <div className="rounded-[26px] bg-[#fff9ec]/96 border-[3px] border-[#25364a] px-7 py-3 text-center text-[#1f2f42] shadow-[0_6px_0_rgba(37,54,74,0.24)] flex items-center gap-3.5">
+          <div className="w-11 h-11 rounded-2xl bg-[#ffe454] border-2 border-[#25364a] flex items-center justify-center shrink-0">
+            <Trophy className="w-6 h-6 text-[#8c5200]" aria-hidden="true" />
+          </div>
           <div className="text-left">
-            <div className="text-[10px] font-extrabold uppercase tracking-widest text-[#9cd4ff]">
+            <div className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#b36b12]">
               {hud.totalRounds}-Round Final Standings
             </div>
-            <h2 className="font-display text-2xl md:text-3xl font-bold leading-none text-[#ffe454]">
+            <h2 className="font-display text-2xl md:text-3xl font-bold leading-none text-[#1f2f42]">
               {hud.matchWinnerName ?? topThree[0]?.name ?? 'Champions'} Wins!
             </h2>
           </div>
         </div>
 
         {/* Bottom 1st / 2nd / 3rd Podium Strip + Play Again */}
-        <div className="pointer-events-auto w-full max-w-3xl flex flex-col items-center gap-3">
-          <div className="w-full grid grid-cols-3 gap-2.5 md:gap-4">
+        <div className="pointer-events-auto w-full max-w-4xl flex flex-col items-center gap-3.5">
+          <div className="w-full grid grid-cols-3 gap-2.5 md:gap-3.5">
             {topThree.map((entry, idx) => {
               const st = PLACE_STYLES[idx] ?? PLACE_STYLES[2];
               return (
                 <div
                   key={entry.id}
-                  className={`rounded-2xl px-3.5 py-2.5 shadow-lg flex items-center justify-between gap-2 ${
+                  className={`rounded-[20px] px-3 py-2.5 border-2 shadow-[0_5px_0_rgba(37,54,74,0.2)] flex items-center gap-2.5 ${
                     entry.isLocalPlayer
-                      ? 'bg-[#fff3b0] ring-4 ring-[#ffe454]'
-                      : 'bg-[#fff8e8]/95'
+                      ? 'bg-[#fff2b3] border-[#e6a800]'
+                      : 'bg-[#fff9ec]/96 border-[#25364a]/85'
                   }`}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className="rounded-lg px-2 py-1 font-display text-xs font-bold shrink-0"
-                      style={{
-                        backgroundColor: st.bg,
-                        color: st.ink,
-                        boxShadow: `inset 0 0 0 1px ${st.ring}`,
-                      }}
-                    >
-                      {st.label}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-sm font-extrabold text-[#22354d] truncate">
-                          {entry.name}
-                        </span>
-                        {entry.isLocalPlayer && (
-                          <span className="rounded bg-[#22354d] px-1.5 py-0.5 text-[9px] font-extrabold text-[#ffe454] shrink-0">
-                            YOU
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[11px] font-bold text-[#6c5838] font-mono tabular-nums">
-                        {entry.roundsWon}W · {entry.kosDealt} KO
+                  <div
+                    className="w-10 h-10 rounded-[12px] overflow-hidden bg-white shrink-0"
+                    style={{ boxShadow: `0 0 0 2.5px ${entry.ringColor}` }}
+                  >
+                    {CHARACTER_PORTRAITS[entry.characterId]}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="rounded-md px-1.5 py-0.5 font-display text-[10px] font-bold leading-none shrink-0"
+                        style={{
+                          backgroundColor: st.bg,
+                          color: st.ink,
+                          boxShadow: `inset 0 0 0 1px ${st.ring}`,
+                        }}
+                      >
+                        {st.label}
                       </span>
+                      <span className="text-xs md:text-sm font-extrabold text-[#1f2f42] truncate">
+                        {entry.name}
+                      </span>
+                      {entry.isLocalPlayer && (
+                        <span className="rounded bg-[#25364a] px-1.5 py-0.5 text-[9px] font-extrabold text-[#ffe454] shrink-0">
+                          YOU
+                        </span>
+                      )}
                     </div>
+                    <span className="text-[11px] font-bold text-[#6c5838] font-mono tabular-nums">
+                      {entry.roundsWon}W · {entry.kosDealt} KO
+                    </span>
                   </div>
                 </div>
               );
@@ -235,7 +241,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
           <div className="flex flex-wrap items-center justify-center gap-3">
             {fourth && (
-              <span className="rounded-full bg-[#18283b]/80 px-4 py-1.5 text-xs font-bold text-white/90">
+              <span className="rounded-full bg-[#fff9ec]/95 border-2 border-[#25364a]/75 px-4 py-2 text-xs font-extrabold text-[#1f2f42] shadow-[0_3px_0_rgba(37,54,74,0.18)] tabular-nums">
                 4th: {fourth.name}
                 {fourth.isLocalPlayer ? ' (YOU)' : ''} · {fourth.roundsWon}W · {fourth.kosDealt} KO
               </span>
@@ -245,20 +251,20 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 type="button"
                 data-start="true"
                 onClick={onPlayAgain}
-                className="inline-flex items-center gap-2 rounded-full bg-[#ff6f4a] px-8 py-3 font-display text-xl font-bold text-white shadow-[0_5px_0_#c24426] hover:bg-[#f25d37] cursor-pointer"
+                className="inline-flex items-center gap-2 rounded-full bg-[#ff6f4a] border-2 border-[#9d3317] px-8 py-3 font-display text-xl font-bold text-white shadow-[0_5px_0_#9d3317] hover:bg-[#f25d37] active:translate-y-0.5 transition-all cursor-pointer"
               >
                 <Play className="w-5 h-5 fill-current" />
                 Play Again
               </button>
             ) : (
-              <span className="rounded-full bg-[#18283b]/82 px-5 py-2.5 text-xs font-extrabold text-white">
+              <span className="rounded-full bg-[#fff9ec]/95 border-2 border-[#25364a]/75 px-5 py-2.5 text-xs font-extrabold text-[#1f2f42] shadow-[0_3px_0_rgba(37,54,74,0.18)]">
                 Waiting for host to rematch...
               </span>
             )}
             <button
               type="button"
               onClick={onReturnTitle}
-              className="inline-flex items-center gap-2 rounded-full bg-[#fff6df] px-6 py-3 font-bold text-[#5d3310] shadow hover:bg-[#f0e0ba] cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-full bg-[#fff9ec]/96 border-2 border-[#25364a]/85 px-6 py-3 font-bold text-[#1f2f42] shadow-[0_4px_0_rgba(37,54,74,0.2)] hover:bg-[#fff0b3] active:translate-y-0.5 transition-all cursor-pointer"
             >
               <Home className="w-4 h-4" />
               Lobby

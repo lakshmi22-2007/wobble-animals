@@ -364,7 +364,7 @@ export default function App() {
         />
       )}
 
-      {hud.phase !== 'title' && (
+      {(hud.phase === 'countdown' || hud.phase === 'playing' || hud.phase === 'paused') && (
         <GameHUD
           hud={hud}
           muted={muted}
