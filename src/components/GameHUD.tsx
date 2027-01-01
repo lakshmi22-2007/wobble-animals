@@ -42,7 +42,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             style={{
               transform: `translate(${Math.round(f.screenX)}px, ${Math.round(f.screenY)}px) translate(-50%, -100%)`,
             }}
-            className="absolute top-0 left-0 flex flex-col items-center gap-0.5 will-change-transform"
+            className="absolute top-0 left-0 flex flex-col items-center gap-0.5 will-change-transform transition-transform duration-150 ease-out"
           >
             {f.isKO && (
               <span className="font-display text-xs font-bold text-[#ffe454] text-stroke-dark tracking-wide">

@@ -166,10 +166,28 @@ function leaveCurrentRoom(ws: WebSocket): void {
 function pruneIdleRooms(): void {
   const now = Date.now();
   for (const [code, room] of rooms.entries()) {
+    // Drop disconnected sockets immediately
+    for (let i = room.players.length - 1; i >= 0; i--) {
+      if (room.players[i].ws.readyState !== WebSocket.OPEN && room.players[i].ws.readyState !== WebSocket.CONNECTING) {
+        room.players.splice(i, 1);
+      }
+    }
     if (room.players.length === 0 || now - room.createdAt > 1000 * 60 * 60 * 6) {
       rooms.delete(code);
+    } else if (!room.players.some((p) => p.id === room.hostId)) {
+      room.hostId = room.players[0].id;
+      for (const p of room.players) p.isHost = p.id === room.hostId;
+      broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
     }
   }
+}
+
+function isValidStateSyncPayload(raw: unknown): raw is Record<string, unknown> {
+  if (!raw || typeof raw !== 'object') return false;
+  const s = raw as Record<string, unknown>;
+  if (!Array.isArray(s.fighters) || s.fighters.length > MAX_PLAYERS) return false;
+  if (!Array.isArray(s.weapons) || s.weapons.length > 6) return false;
+  return true;
 }
 
 async function startServer() {
@@ -202,25 +220,61 @@ async function startServer() {
     maxPayload: 32 * 1024,
   });
 
+  const aliveSockets = new WeakMap<WebSocket, boolean>();
+  const heartbeatInterval = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (aliveSockets.get(ws) === false) {
+        leaveCurrentRoom(ws);
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      aliveSockets.set(ws, false);
+      try {
+        ws.ping();
+      } catch {
+        leaveCurrentRoom(ws);
+      }
+    }
+    pruneIdleRooms();
+  }, 30000);
+
+  wss.on('close', () => {
+    clearInterval(heartbeatInterval);
+  });
+
   wss.on('connection', (ws) => {
     const playerId = crypto.randomUUID().slice(0, 12);
+    aliveSockets.set(ws, true);
     socketMeta.set(ws, { playerId, roomCode: null });
     sendJson(ws, { type: 'welcome', playerId });
 
+    ws.on('pong', () => {
+      aliveSockets.set(ws, true);
+    });
+
+    ws.on('error', () => {
+      leaveCurrentRoom(ws);
+    });
+
     ws.on('message', (raw) => {
-      const meta = socketMeta.get(ws);
-      if (!meta) return;
-
-      let msg: Record<string, unknown>;
       try {
-        msg = JSON.parse(String(raw)) as Record<string, unknown>;
-        if (!msg || typeof msg !== 'object') return;
-      } catch {
-        return;
-      }
+        const meta = socketMeta.get(ws);
+        if (!meta) return;
 
-      const type = msg.type;
-      if (typeof type !== 'string') return;
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(String(raw)) as Record<string, unknown>;
+          if (!msg || typeof msg !== 'object') return;
+        } catch {
+          return;
+        }
+
+        const type = msg.type;
+        if (typeof type !== 'string') return;
 
       if (type === 'create_room') {
         pruneIdleRooms();
@@ -377,7 +431,7 @@ async function startServer() {
         return;
       }
 
-      if (type === 'state_sync' && room.hostId === playerId && room.status === 'playing' && msg.state && typeof msg.state === 'object') {
+      if (type === 'state_sync' && room.hostId === playerId && room.status === 'playing' && isValidStateSyncPayload(msg.state)) {
         broadcastRoom(room, { type: 'state_sync', state: msg.state }, playerId);
         return;
       }
@@ -386,6 +440,9 @@ async function startServer() {
         const event = msg.event.slice(0, 32);
         broadcastRoom(room, { type: 'sfx_event', event }, playerId);
         return;
+      }
+      } catch {
+        // Never allow a single malformed packet or disconnected peer to crash the server
       }
     });
 

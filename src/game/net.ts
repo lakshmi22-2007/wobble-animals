@@ -19,34 +19,27 @@ export interface OnlineRoomInfo {
 
 export interface SyncedFighterState {
   id: number;
-  name: string;
-  characterId: CharacterId;
-  isPlayer: boolean;
-  playerSlot: 1 | 2 | 3 | 4;
-  ringColor: string;
+  slot: 1 | 2 | 3 | 4;
   x: number;
   y: number;
   z: number;
+  ry: number;
   vx: number;
   vy: number;
   vz: number;
-  yaw: number;
-  grounded: boolean;
-  hp: number;
+  state: 'idle' | 'ko' | 'dropkick' | 'out';
   stamina: number;
-  exhausted: boolean;
-  koTimer: number;
-  hitFlash: number;
-  alive: boolean;
-  heldWeaponId: WeaponId | null;
-  grabbedFighterId: number | null;
-  dropkickTimer: number;
-  punchAnim: number;
-  grabAnim: number;
-  wobblePhase: number;
-  wobbleAmp: number;
-  roundsWon: number;
-  kosDealt: number;
+  hp: number;
+  w?: WeaponId | null;
+  g?: number | null;
+  pa?: number;
+  ga?: number;
+  hf?: number;
+  wp?: number;
+  wa?: number;
+  ex?: boolean;
+  rw?: number;
+  kd?: number;
 }
 
 export interface SyncedWeaponState {
@@ -168,12 +161,14 @@ export class PartyNetClient {
     };
 
     ws.onclose = () => {
+      if (this.ws !== ws) return;
       this.connected = false;
       this.ws = null;
       this.callbacks.onClose?.();
     };
 
     ws.onerror = () => {
+      if (this.ws !== ws) return;
       this.callbacks.onError?.('Unable to connect to party server. Check your connection.');
     };
   }
@@ -238,8 +233,17 @@ export class PartyNetClient {
   public disconnect(): void {
     this.pendingQueue = [];
     if (this.ws) {
-      this.ws.close();
+      const old = this.ws;
       this.ws = null;
+      old.onopen = null;
+      old.onmessage = null;
+      old.onclose = null;
+      old.onerror = null;
+      try {
+        old.close();
+      } catch {
+        // ignore close errors
+      }
     }
     this.connected = false;
   }

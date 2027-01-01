@@ -116,7 +116,9 @@ interface FighterEntity {
   dustTimer: number;
 }
 
-const PARTICLE_POOL_SIZE = 180;
+const PARTICLE_POOL_SIZE = 40;
+const MAX_DROPPED_WEAPONS = 3;
+const MAX_ACTIVE_PROJECTILES = 6;
 const _scratchVec = new THREE.Vector3();
 const _scratchMat = new THREE.Matrix4();
 const _scratchQuat = new THREE.Quaternion();
@@ -124,6 +126,25 @@ const _scratchScale = new THREE.Vector3();
 const _camTarget = new THREE.Vector3();
 const _camDesiredPos = new THREE.Vector3();
 const _zeroColor = new THREE.Color(0xffffff);
+
+function r2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function disposeObject3D(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry) {
+      mesh.geometry.dispose();
+    }
+    if (mesh.material) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        m.dispose();
+      }
+    }
+  });
+}
 
 const SPAWN_POSITIONS: Array<[number, number]> = [
   [-6.8, 2.6],
@@ -186,6 +207,10 @@ export class WobbleAnimalsEngine {
   private netSyncAccum = 0;
   private guestInputAccum = 0;
   private guestTargets = new Map<number, { x: number; y: number; z: number; yaw: number }>();
+  private guestWeaponTargets = new Map<number, { x: number; y: number; z: number; rotY: number }>();
+  private fighterStatesBuf: FighterPhysicsState[] = [];
+  private aliveFightersBuf: FighterEntity[] = [];
+  private tickingBombsBuf: Array<{ x: number; z: number }> = [];
 
   // Active arena state
   private arena: ArenaBundle | null = null;
@@ -263,9 +288,9 @@ export class WobbleAnimalsEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.84;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
 
     const width = container.clientWidth || window.innerWidth;
@@ -341,7 +366,7 @@ export class WobbleAnimalsEngine {
 
     // Cheerful sky pedestal showcase (framed cleanly above the bottom avatar bar)
     this.showcaseFloor = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.36, 1.5, 0.34, 36),
+      new THREE.CylinderGeometry(1.36, 1.5, 0.34, 20),
       new THREE.MeshStandardMaterial({ color: 0xffd98a, roughness: 0.58 }),
     );
     this.showcaseFloor.position.set(1.55, -0.17, 0.2);
@@ -349,7 +374,7 @@ export class WobbleAnimalsEngine {
     this.showcaseGroup.add(this.showcaseFloor);
 
     const pedRim = new THREE.Mesh(
-      new THREE.TorusGeometry(1.37, 0.08, 10, 36),
+      new THREE.TorusGeometry(1.37, 0.08, 8, 22),
       new THREE.MeshStandardMaterial({ color: 0xff623b, roughness: 0.35 }),
     );
     pedRim.rotation.x = Math.PI * 0.5;
@@ -484,6 +509,7 @@ export class WobbleAnimalsEngine {
     this.netClient = client;
     this.remoteInputs.clear();
     this.guestTargets.clear();
+    this.guestWeaponTargets.clear();
     this.onlineSlotIsHuman.clear();
     this.onlineSlotNames.clear();
 
@@ -561,18 +587,48 @@ export class WobbleAnimalsEngine {
 
     // Ensure matching fighter count & character rigs
     for (const sf of state.fighters) {
-      let fe = this.fighters.find((f) => f.state.playerSlot === sf.playerSlot);
+      let fe = this.fighters.find((f) => f.state.playerSlot === sf.slot);
       if (!fe) {
-        const rig = buildCharacterRig(sf.characterId, sf.ringColor, this.charTextures);
+        const spec = CHARACTERS[(sf.slot - 1) % CHARACTERS.length];
+        const ringColor = PLAYER_RING_COLORS[(sf.slot - 1) % PLAYER_RING_COLORS.length];
+        const rig = buildCharacterRig(spec.id, ringColor, this.charTextures);
         this.scene.add(rig.root);
         fe = {
           state: {
-            ...sf,
-            isLocalPlayer: sf.playerSlot === this.onlineLocalSlot,
+            id: sf.id,
+            name: this.onlineSlotNames.get(sf.slot) ?? spec.name,
+            characterId: spec.id,
+            isPlayer: Boolean(this.onlineSlotIsHuman.get(sf.slot)),
+            isLocalPlayer: sf.slot === this.onlineLocalSlot,
+            playerSlot: sf.slot,
+            ringColor,
+            x: sf.x,
+            y: sf.y,
+            z: sf.z,
+            vx: sf.vx,
+            vy: sf.vy,
+            vz: sf.vz,
+            yaw: sf.ry,
+            grounded: true,
+            hp: sf.hp,
             maxHp: 100,
+            stamina: sf.stamina,
             maxStamina: 100,
+            exhausted: Boolean(sf.ex),
+            koTimer: sf.state === 'ko' ? 1 : 0,
             balanceStrength: 1,
+            hitFlash: sf.hf ?? 0,
+            alive: sf.state !== 'out',
+            heldWeaponId: sf.w ?? null,
+            grabbedFighterId: sf.g ?? null,
+            dropkickTimer: sf.state === 'dropkick' ? 0.25 : 0,
+            punchAnim: sf.pa ?? 0,
+            grabAnim: sf.ga ?? 0,
             attackCooldown: 0,
+            wobblePhase: sf.wp ?? 0,
+            wobbleAmp: sf.wa ?? 0,
+            roundsWon: sf.rw ?? 0,
+            kosDealt: sf.kd ?? 0,
             aiState: 'roam',
             aiDecisionTimer: 0,
             aiTargetId: null,
@@ -594,45 +650,48 @@ export class WobbleAnimalsEngine {
       }
       const st = fe.state;
       st.id = sf.id;
-      st.name = sf.name;
-      st.isPlayer = sf.isPlayer;
-      st.isLocalPlayer = sf.playerSlot === this.onlineLocalSlot;
+      st.isLocalPlayer = sf.slot === this.onlineLocalSlot;
       st.vx = sf.vx;
       st.vy = sf.vy;
       st.vz = sf.vz;
-      st.grounded = sf.grounded;
       st.hp = sf.hp;
       st.stamina = sf.stamina;
-      st.exhausted = sf.exhausted;
-      st.koTimer = sf.koTimer;
-      st.hitFlash = sf.hitFlash;
-      st.alive = sf.alive;
-      st.grabbedFighterId = sf.grabbedFighterId;
-      st.dropkickTimer = sf.dropkickTimer;
-      st.punchAnim = sf.punchAnim;
-      st.grabAnim = sf.grabAnim;
-      st.wobblePhase = sf.wobblePhase;
-      st.wobbleAmp = sf.wobbleAmp;
-      st.roundsWon = sf.roundsWon;
-      st.kosDealt = sf.kosDealt;
-      if (st.heldWeaponId !== sf.heldWeaponId) {
+      st.exhausted = Boolean(sf.ex);
+      st.koTimer = sf.state === 'ko' ? 1 : 0;
+      st.hitFlash = sf.hf ?? 0;
+      st.alive = sf.state !== 'out';
+      st.grabbedFighterId = sf.g ?? null;
+      st.dropkickTimer = sf.state === 'dropkick' ? 0.25 : 0;
+      st.punchAnim = sf.pa ?? 0;
+      st.grabAnim = sf.ga ?? 0;
+      st.wobblePhase = sf.wp ?? 0;
+      st.wobbleAmp = sf.wa ?? 0;
+      st.roundsWon = sf.rw ?? 0;
+      st.kosDealt = sf.kd ?? 0;
+      const nextWeapon = sf.w ?? null;
+      if (st.heldWeaponId !== nextWeapon) {
         this.clearHeldWeapon(fe);
-        if (sf.heldWeaponId) {
-          st.heldWeaponId = sf.heldWeaponId;
-          fe.heldMesh = buildWeaponMesh(sf.heldWeaponId, this.weaponTextures);
+        if (nextWeapon) {
+          st.heldWeaponId = nextWeapon;
+          fe.heldMesh = buildWeaponMesh(nextWeapon, this.weaponTextures);
           fe.rig.weaponSocket.add(fe.heldMesh);
         }
       }
-      this.guestTargets.set(sf.playerSlot, { x: sf.x, y: sf.y, z: sf.z, yaw: sf.yaw });
+      this.guestTargets.set(sf.slot, { x: sf.x, y: sf.y, z: sf.z, yaw: sf.ry });
     }
 
-    // Sync world weapons (lightweight diff by id)
+    // Sync world weapons (lightweight diff by id + target interpolation)
     const aliveIds = new Set(state.weapons.map((w) => w.id));
     for (let i = this.weapons.length - 1; i >= 0; i--) {
       if (!aliveIds.has(this.weapons[i].id)) {
         const w = this.weapons[i];
+        this.guestWeaponTargets.delete(w.id);
         this.scene.remove(w.mesh);
-        if (w.dropShadow) this.scene.remove(w.dropShadow);
+        disposeObject3D(w.mesh);
+        if (w.dropShadow) {
+          this.scene.remove(w.dropShadow);
+          disposeObject3D(w.dropShadow);
+        }
         this.weapons.splice(i, 1);
       }
     }
@@ -640,13 +699,14 @@ export class WobbleAnimalsEngine {
       let localW = this.weapons.find((w) => w.id === sw.id);
       if (!localW) {
         const mesh = buildWeaponMesh(sw.weaponId, this.weaponTextures);
+        mesh.scale.setScalar(1.24);
         let parachute: THREE.Group | null = null;
         let dropShadow: THREE.Mesh | null = null;
         if (sw.fallingWithChute) {
           parachute = buildParachuteMesh();
           mesh.add(parachute);
           dropShadow = new THREE.Mesh(
-            new THREE.RingGeometry(0.45, 0.65, 24),
+            new THREE.RingGeometry(0.45, 0.65, 16),
             new THREE.MeshBasicMaterial({
               color: sw.weaponId === 'bomb' ? 0xff453a : 0x1d2633,
               transparent: true,
@@ -658,6 +718,8 @@ export class WobbleAnimalsEngine {
           dropShadow.rotation.x = -Math.PI * 0.5;
           this.scene.add(dropShadow);
         }
+        mesh.position.set(sw.x, sw.y, sw.z);
+        mesh.rotation.y = sw.rotY;
         this.scene.add(mesh);
         localW = {
           id: sw.id,
@@ -680,29 +742,21 @@ export class WobbleAnimalsEngine {
         };
         this.weapons.push(localW);
       }
-      localW.x = sw.x;
-      localW.y = sw.y;
-      localW.z = sw.z;
-      localW.rotY = sw.rotY;
       localW.fuseTimer = sw.fuseTimer;
       if (!sw.fallingWithChute && localW.fallingWithChute) {
         localW.fallingWithChute = false;
         if (localW.parachute) {
           localW.mesh.remove(localW.parachute);
+          disposeObject3D(localW.parachute);
           localW.parachute = null;
         }
         if (localW.dropShadow) {
           this.scene.remove(localW.dropShadow);
+          disposeObject3D(localW.dropShadow);
           localW.dropShadow = null;
         }
       }
-      localW.mesh.position.set(localW.x, localW.y, localW.z);
-      localW.mesh.rotation.y = localW.rotY;
-      if (localW.dropShadow) {
-        const s = THREE.MathUtils.clamp(1.3 - localW.y * 0.08, 0.5, 1.3);
-        localW.dropShadow.scale.set(s, s, 1);
-        localW.dropShadow.position.set(localW.x, 0.04, localW.z);
-      }
+      this.guestWeaponTargets.set(sw.id, { x: sw.x, y: sw.y, z: sw.z, rotY: sw.rotY });
     }
 
     if (prevPhase !== 'gameover' && state.phase === 'gameover') {
@@ -792,6 +846,7 @@ export class WobbleAnimalsEngine {
   private rebuildArena(): void {
     if (this.arena) {
       this.scene.remove(this.arena.group);
+      disposeObject3D(this.arena.group);
       this.arena = null;
     }
     this.arena = buildArena(this.mapId, this.maxAnisotropy, this.isSoftwareGl);
@@ -835,10 +890,12 @@ export class WobbleAnimalsEngine {
   private clearPodium(): void {
     if (this.podiumBundle) {
       this.scene.remove(this.podiumBundle.group);
+      disposeObject3D(this.podiumBundle.group);
       this.podiumBundle = null;
     }
     for (const r of this.podiumRigs) {
       this.scene.remove(r.root);
+      disposeObject3D(r.root);
     }
     this.podiumRigs = [];
   }
@@ -909,16 +966,23 @@ export class WobbleAnimalsEngine {
   private clearArenaEntities(): void {
     for (const f of this.fighters) {
       this.scene.remove(f.rig.root);
+      disposeObject3D(f.rig.root);
     }
     this.fighters = [];
     for (const w of this.weapons) {
       if (w.parachute) w.mesh.remove(w.parachute);
       this.scene.remove(w.mesh);
-      if (w.dropShadow) this.scene.remove(w.dropShadow);
+      disposeObject3D(w.mesh);
+      if (w.dropShadow) {
+        this.scene.remove(w.dropShadow);
+        disposeObject3D(w.dropShadow);
+      }
     }
     this.weapons = [];
+    this.guestWeaponTargets.clear();
     for (const p of this.projectiles) {
       this.scene.remove(p.mesh);
+      disposeObject3D(p.mesh);
     }
     this.projectiles = [];
   }
@@ -1282,6 +1346,7 @@ export class WobbleAnimalsEngine {
     this.keys.clear();
     this.justPressed.clear();
     this.clearInputBuffers();
+    this.lastTimeMs = performance.now();
   };
 
   private readPlayerInput(slot: 1 | 2): FighterInput {
@@ -1344,7 +1409,7 @@ export class WobbleAnimalsEngine {
     this.renderer.render(this.scene, this.camera);
 
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum >= 0.075) {
+    if (this.hudEmitAccum >= 0.2) {
       this.hudEmitAccum = 0;
       this.emitHud();
     }
@@ -1455,7 +1520,7 @@ export class WobbleAnimalsEngine {
         return;
       }
       this.guestInputAccum += dt;
-      if (this.guestInputAccum >= 0.04 && this.netClient && this.phase === 'playing') {
+      if (this.guestInputAccum >= 0.06 && this.netClient && this.phase === 'playing') {
         this.guestInputAccum = 0;
         const myInput = this.readPlayerInput(1);
         this.netClient.sendInput(myInput);
@@ -1471,6 +1536,22 @@ export class WobbleAnimalsEngine {
           while (diff > Math.PI) diff -= Math.PI * 2;
           while (diff < -Math.PI) diff += Math.PI * 2;
           fe.state.yaw += diff * alpha;
+        }
+      }
+      for (const w of this.weapons) {
+        const wt = this.guestWeaponTargets.get(w.id);
+        if (wt) {
+          w.x = THREE.MathUtils.lerp(w.x, wt.x, alpha);
+          w.y = THREE.MathUtils.lerp(w.y, wt.y, alpha);
+          w.z = THREE.MathUtils.lerp(w.z, wt.z, alpha);
+          w.rotY = THREE.MathUtils.lerp(w.rotY, wt.rotY, alpha);
+          w.mesh.position.set(w.x, w.y, w.z);
+          w.mesh.rotation.y = w.rotY;
+          if (w.dropShadow) {
+            const s = THREE.MathUtils.clamp(1.3 - w.y * 0.08, 0.5, 1.3);
+            w.dropShadow.scale.set(s, s, 1);
+            w.dropShadow.position.set(w.x, 0.04, w.z);
+          }
         }
       }
       const sr = computeShrinkRatio(this.roundElapsed);
@@ -1570,9 +1651,9 @@ export class WobbleAnimalsEngine {
 
     this.stepArenaHazard(dt);
 
-    // Periodic parachute drops drawn fairly from all 12 toy equipment items!
+    // Periodic parachute drops drawn fairly from all 12 toy equipment items (max 3 active)!
     this.weaponSpawnTimer -= dt;
-    if (this.weaponSpawnTimer <= 0 && this.weapons.length < 7) {
+    if (this.weaponSpawnTimer <= 0 && this.weapons.length < MAX_DROPPED_WEAPONS) {
       this.weaponSpawnTimer = 4.6;
       const roll = Math.random();
       const wid: WeaponId = roll < 0.14 ? 'bomb' : WEAPONS[Math.floor(Math.random() * WEAPONS.length)].id;
@@ -1582,10 +1663,17 @@ export class WobbleAnimalsEngine {
       this.spawnWeapon(wid, Math.cos(angle) * dist, 10.5, Math.sin(angle) * dist, true);
     }
 
-    // Gather ticking bombs so smart AI bots run away from them!
-    const tickingBombs = this.weapons
-      .filter((w) => w.weaponId === 'bomb' && w.fuseTimer > 0 && !w.fallingWithChute)
-      .map((w) => ({ x: w.x, z: w.z }));
+    // Reuse scratch arrays to avoid per-frame GC allocations
+    this.tickingBombsBuf.length = 0;
+    for (const w of this.weapons) {
+      if (w.weaponId === 'bomb' && w.fuseTimer > 0 && !w.fallingWithChute) {
+        this.tickingBombsBuf.push({ x: w.x, z: w.z });
+      }
+    }
+    this.fighterStatesBuf.length = 0;
+    for (const f of this.fighters) {
+      this.fighterStatesBuf.push(f.state);
+    }
 
     const emptyInput: FighterInput = { moveX: 0, moveZ: 0, jump: false, punch: false, dropkick: false, grab: false, sprint: false };
 
@@ -1598,7 +1686,7 @@ export class WobbleAnimalsEngine {
         } else if (this.onlineSlotIsHuman.get(fe.state.playerSlot)) {
           input = this.remoteInputs.get(fe.state.playerSlot) ?? emptyInput;
         } else {
-          const res = computeBotInput(fe.state, this.fighters.map((f) => f.state), map, shrinkRatio, tickingBombs);
+          const res = computeBotInput(fe.state, this.fighterStatesBuf, map, shrinkRatio, this.tickingBombsBuf);
           input = res.input;
           fe.state.aiState = res.nextState;
           fe.state.aiTargetId = res.nextTargetId;
@@ -1608,10 +1696,10 @@ export class WobbleAnimalsEngine {
       } else {
         const res = computeBotInput(
           fe.state,
-          this.fighters.map((f) => f.state),
+          this.fighterStatesBuf,
           map,
           shrinkRatio,
-          tickingBombs,
+          this.tickingBombsBuf,
         );
         input = res.input;
         fe.state.aiState = res.nextState;
@@ -1671,16 +1759,16 @@ export class WobbleAnimalsEngine {
   private broadcastOnlineState(dt: number): void {
     if (this.mode !== 'online' || !this.onlineIsHost || !this.netClient) return;
     this.netSyncAccum += dt;
-    if (this.netSyncAccum < 0.055) return;
+    if (this.netSyncAccum < 0.06) return;
     this.netSyncAccum = 0;
     this.netClient.sendStateSync({
       phase: this.phase,
       mapId: this.mapId,
       roundNumber: this.roundNumber,
       totalRounds: this.totalRounds,
-      countdownTimer: this.countdownTimer,
-      roundElapsed: this.roundElapsed,
-      shrinkRatio: computeShrinkRatio(this.roundElapsed),
+      countdownTimer: r2(this.countdownTimer),
+      roundElapsed: r2(this.roundElapsed),
+      shrinkRatio: r2(computeShrinkRatio(this.roundElapsed)),
       hazardActive: this.hazardActive,
       hazardWarning: this.hazardWarning,
       hitBanner: this.hitBanner,
@@ -1688,45 +1776,41 @@ export class WobbleAnimalsEngine {
       roundWinnerCharacter: this.roundWinnerCharacter,
       matchWinnerName: this.matchWinnerName,
       matchWinnerCharacter: this.matchWinnerCharacter,
-      fighters: this.fighters.map((f) => ({
-        id: f.state.id,
-        name: f.state.name,
-        characterId: f.state.characterId,
-        isPlayer: f.state.isPlayer,
-        playerSlot: f.state.playerSlot,
-        ringColor: f.state.ringColor,
-        x: Math.round(f.state.x * 100) / 100,
-        y: Math.round(f.state.y * 100) / 100,
-        z: Math.round(f.state.z * 100) / 100,
-        vx: Math.round(f.state.vx * 10) / 10,
-        vy: Math.round(f.state.vy * 10) / 10,
-        vz: Math.round(f.state.vz * 10) / 10,
-        yaw: Math.round(f.state.yaw * 100) / 100,
-        grounded: f.state.grounded,
-        hp: Math.round(f.state.hp),
-        stamina: Math.round(f.state.stamina),
-        exhausted: f.state.exhausted,
-        koTimer: Math.round(f.state.koTimer * 100) / 100,
-        hitFlash: Math.round(f.state.hitFlash * 100) / 100,
-        alive: f.state.alive,
-        heldWeaponId: f.state.heldWeaponId,
-        grabbedFighterId: f.state.grabbedFighterId,
-        dropkickTimer: Math.round(f.state.dropkickTimer * 100) / 100,
-        punchAnim: Math.round(f.state.punchAnim * 100) / 100,
-        grabAnim: Math.round(f.state.grabAnim * 100) / 100,
-        wobblePhase: Math.round(f.state.wobblePhase * 100) / 100,
-        wobbleAmp: Math.round(f.state.wobbleAmp * 100) / 100,
-        roundsWon: f.state.roundsWon,
-        kosDealt: f.state.kosDealt,
-      })),
+      fighters: this.fighters.map((f) => {
+        const st = f.state;
+        return {
+          id: st.id,
+          slot: st.playerSlot,
+          x: r2(st.x),
+          y: r2(st.y),
+          z: r2(st.z),
+          ry: r2(st.yaw),
+          vx: r2(st.vx),
+          vy: r2(st.vy),
+          vz: r2(st.vz),
+          state: !st.alive ? 'out' : st.koTimer > 0 ? 'ko' : st.dropkickTimer > 0 ? 'dropkick' : 'idle',
+          stamina: Math.round(st.stamina),
+          hp: Math.round(st.hp),
+          w: st.heldWeaponId,
+          g: st.grabbedFighterId,
+          pa: st.punchAnim > 0.01 ? r2(st.punchAnim) : 0,
+          ga: st.grabAnim > 0.01 ? r2(st.grabAnim) : 0,
+          hf: st.hitFlash > 0.01 ? r2(st.hitFlash) : 0,
+          wp: r2(st.wobblePhase),
+          wa: r2(st.wobbleAmp),
+          ex: st.exhausted,
+          rw: st.roundsWon,
+          kd: st.kosDealt,
+        };
+      }),
       weapons: this.weapons.map((w) => ({
         id: w.id,
         weaponId: w.weaponId,
-        x: Math.round(w.x * 100) / 100,
-        y: Math.round(w.y * 100) / 100,
-        z: Math.round(w.z * 100) / 100,
-        rotY: Math.round(w.rotY * 100) / 100,
-        fuseTimer: Math.round(w.fuseTimer * 100) / 100,
+        x: r2(w.x),
+        y: r2(w.y),
+        z: r2(w.z),
+        rotY: r2(w.rotY),
+        fuseTimer: r2(w.fuseTimer),
         fallingWithChute: w.fallingWithChute,
       })),
     });
@@ -2079,6 +2163,11 @@ export class WobbleAnimalsEngine {
       boltMesh.add(shaft, cork);
       boltMesh.position.set(s.x + fwdX * 0.9, s.y + 0.95, s.z + fwdZ * 0.9);
       boltMesh.rotation.y = s.yaw;
+      while (this.projectiles.length >= MAX_ACTIVE_PROJECTILES) {
+        const old = this.projectiles.shift()!;
+        this.scene.remove(old.mesh);
+        disposeObject3D(old.mesh);
+      }
       this.scene.add(boltMesh);
       this.projectiles.push({
         kind: 'bolt',
@@ -2104,6 +2193,11 @@ export class WobbleAnimalsEngine {
       const boomMesh = buildWeaponMesh('boomerang', this.weaponTextures);
       boomMesh.position.set(s.x + fwdX * 0.9, s.y + 0.95, s.z + fwdZ * 0.9);
       boomMesh.rotation.x = Math.PI * 0.5;
+      while (this.projectiles.length >= MAX_ACTIVE_PROJECTILES) {
+        const old = this.projectiles.shift()!;
+        this.scene.remove(old.mesh);
+        disposeObject3D(old.mesh);
+      }
       this.scene.add(boomMesh);
       this.projectiles.push({
         kind: 'boomerang',
@@ -2154,6 +2248,7 @@ export class WobbleAnimalsEngine {
   private clearHeldWeapon(fe: FighterEntity): void {
     if (fe.heldMesh) {
       fe.rig.weaponSocket.remove(fe.heldMesh);
+      disposeObject3D(fe.heldMesh);
       fe.heldMesh = null;
     }
     fe.state.heldWeaponId = null;
@@ -2193,7 +2288,11 @@ export class WobbleAnimalsEngine {
       if (bestIdx >= 0) {
         const w = this.weapons.splice(bestIdx, 1)[0];
         this.scene.remove(w.mesh);
-        if (w.dropShadow) this.scene.remove(w.dropShadow);
+        disposeObject3D(w.mesh);
+        if (w.dropShadow) {
+          this.scene.remove(w.dropShadow);
+          disposeObject3D(w.dropShadow);
+        }
         s.heldWeaponId = w.weaponId;
         fe.heldWeaponDurability = w.durability;
         fe.heldMesh = buildWeaponMesh(w.weaponId, this.weaponTextures);
@@ -2335,10 +2434,12 @@ export class WobbleAnimalsEngine {
           w.fallingWithChute = false;
           if (w.parachute) {
             w.mesh.remove(w.parachute);
+            disposeObject3D(w.parachute);
             w.parachute = null;
           }
           if (w.dropShadow) {
             this.scene.remove(w.dropShadow);
+            disposeObject3D(w.dropShadow);
             w.dropShadow = null;
           }
           this.spawnParticles(w.x, 0.2, w.z, 6, 0xffffff, 2.5, 0.35, 0.8);
@@ -2368,7 +2469,11 @@ export class WobbleAnimalsEngine {
         if (w.fuseTimer <= 0) {
           this.detonateBomb(w);
           this.scene.remove(w.mesh);
-          if (w.dropShadow) this.scene.remove(w.dropShadow);
+          disposeObject3D(w.mesh);
+          if (w.dropShadow) {
+            this.scene.remove(w.dropShadow);
+            disposeObject3D(w.dropShadow);
+          }
           this.weapons.splice(i, 1);
           continue;
         }
@@ -2379,7 +2484,11 @@ export class WobbleAnimalsEngine {
 
       if (w.y < map.killY - 2) {
         this.scene.remove(w.mesh);
-        if (w.dropShadow) this.scene.remove(w.dropShadow);
+        disposeObject3D(w.mesh);
+        if (w.dropShadow) {
+          this.scene.remove(w.dropShadow);
+          disposeObject3D(w.dropShadow);
+        }
         this.weapons.splice(i, 1);
       }
     }
@@ -2426,6 +2535,7 @@ export class WobbleAnimalsEngine {
 
       if (p.life <= 0) {
         this.scene.remove(p.mesh);
+        disposeObject3D(p.mesh);
         this.projectiles.splice(i, 1);
       }
     }
@@ -2512,14 +2622,17 @@ export class WobbleAnimalsEngine {
   }
 
   private updateDynamicCamera(dt: number): void {
-    const alive = this.fighters.filter((f) => f.state.alive);
-    if (alive.length === 0) return;
+    this.aliveFightersBuf.length = 0;
+    for (const f of this.fighters) {
+      if (f.state.alive) this.aliveFightersBuf.push(f);
+    }
+    if (this.aliveFightersBuf.length === 0) return;
 
     let minX = Infinity;
     let maxX = -Infinity;
     let minZ = Infinity;
     let maxZ = -Infinity;
-    for (const f of alive) {
+    for (const f of this.aliveFightersBuf) {
       minX = Math.min(minX, f.state.x);
       maxX = Math.max(maxX, f.state.x);
       minZ = Math.min(minZ, f.state.z);
@@ -2681,6 +2794,29 @@ export class WobbleAnimalsEngine {
     window.removeEventListener('blur', this.handleBlur);
     document.removeEventListener('visibilitychange', this.handleBlur);
     this.resizeObserver?.disconnect();
+    this.clearArenaEntities();
+    this.clearPodium();
+    if (this.arena) {
+      this.scene.remove(this.arena.group);
+      disposeObject3D(this.arena.group);
+      this.arena = null;
+    }
+    disposeObject3D(this.showcaseGroup);
+    disposeObject3D(this.particleMesh);
+    for (const tex of Object.values(this.charTextures)) {
+      if (tex && typeof (tex as THREE.Texture).dispose === 'function') {
+        (tex as THREE.Texture).dispose();
+      }
+    }
+    for (const tex of Object.values(this.weaponTextures)) {
+      if (tex && typeof (tex as THREE.Texture).dispose === 'function') {
+        (tex as THREE.Texture).dispose();
+      }
+    }
+    if (this.scene.environment) {
+      this.scene.environment.dispose();
+      this.scene.environment = null;
+    }
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

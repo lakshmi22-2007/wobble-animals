@@ -103,6 +103,7 @@ export default function App() {
   const controlsRef = useRef(controls);
   const onlineYouIdRef = useRef(onlineYouId);
   const showModalRef = useRef(false);
+  const hudPhaseRef = useRef(hud.phase);
 
   selectedCharRef.current = selectedCharacter;
   selectedModeRef.current = selectedMode;
@@ -111,6 +112,7 @@ export default function App() {
   controlsRef.current = controls;
   onlineYouIdRef.current = onlineYouId;
   showModalRef.current = showControls || showMultiplayer;
+  hudPhaseRef.current = hud.phase;
 
   useEffect(() => {
     const container = mountRef.current;
@@ -134,8 +136,11 @@ export default function App() {
     }
 
     return () => {
-      netRef.current?.disconnect();
-      netRef.current = null;
+      if (netRef.current) {
+        netRef.current.setCallbacks({});
+        netRef.current.disconnect();
+        netRef.current = null;
+      }
       engine.dispose();
       engineRef.current = null;
     };
@@ -215,6 +220,12 @@ export default function App() {
       },
       onClose: () => {
         setOnlineRoom(null);
+        if (selectedModeRef.current === 'online' || hudPhaseRef.current !== 'title') {
+          setNetError('Connection lost — Returning to Lobby');
+          setSelectedMode('1p');
+          setShowMultiplayer(true);
+          engineRef.current?.returnToTitle();
+        }
       },
     });
     netRef.current = client;

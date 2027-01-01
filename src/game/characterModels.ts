@@ -127,13 +127,13 @@ export function buildCharacterRig(
   const toothMat = new THREE.MeshStandardMaterial({ color: 0xfffef8, roughness: 0.25 });
 
   // Chunky rounded torso
-  const torso = new THREE.Mesh(new THREE.SphereGeometry(0.56, 20, 18), furMat);
+  const torso = new THREE.Mesh(new THREE.SphereGeometry(0.56, 14, 12), furMat);
   torso.scale.set(1.0, 1.1, 0.95);
   torso.position.y = 0.14;
   bodyPivot.add(torso);
 
   // Soft cream/lighter belly patch
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.45, 20, 18), bellyMat);
+  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.45, 14, 12), bellyMat);
   belly.scale.set(0.84, 0.94, 0.42);
   belly.position.set(0, 0.09, 0.38);
   bodyPivot.add(belly);
@@ -143,7 +143,7 @@ export function buildCharacterRig(
   headPivot.position.set(0, 0.68, 0.04);
   bodyPivot.add(headPivot);
 
-  const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.46, 20, 18), furMat);
+  const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.46, 14, 12), furMat);
   headMesh.scale.set(1.08, 0.96, 1.0);
   headMesh.position.y = 0.26;
   headPivot.add(headMesh);
@@ -251,11 +251,11 @@ export function buildCharacterRig(
     }
 
     // Red collar + round gold medal tag
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.055, 10, 22), redFabricMat);
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.055, 8, 16), redFabricMat);
     collar.rotation.x = Math.PI * 0.5 + 0.18;
     collar.position.set(0, 0.58, 0.06);
     bodyPivot.add(collar);
-    const medal = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.045, 18), goldMat);
+    const medal = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.045, 14), goldMat);
     medal.rotation.x = Math.PI * 0.5;
     medal.position.set(0, 0.46, 0.46);
     bodyPivot.add(medal);
@@ -346,15 +346,15 @@ export function buildCharacterRig(
     }
 
     // Red collar with shiny red/gold bell
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.05, 10, 22), redFabricMat);
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.05, 8, 16), redFabricMat);
     collar.rotation.x = Math.PI * 0.5 + 0.18;
     collar.position.set(0, 0.58, 0.06);
     bodyPivot.add(collar);
     const bellMat = new THREE.MeshStandardMaterial({ color: 0xe83b32, roughness: 0.18, metalness: 0.65 });
-    const bell = new THREE.Mesh(new THREE.SphereGeometry(0.1, 14, 14), bellMat);
+    const bell = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 10), bellMat);
     bell.position.set(0, 0.46, 0.46);
     bodyPivot.add(bell);
-    const bellBand = new THREE.Mesh(new THREE.TorusGeometry(0.088, 0.018, 6, 16), goldMat);
+    const bellBand = new THREE.Mesh(new THREE.TorusGeometry(0.088, 0.018, 6, 12), goldMat);
     bellBand.rotation.x = Math.PI * 0.5;
     bellBand.position.set(0, 0.46, 0.46);
     bodyPivot.add(bellBand);
@@ -445,7 +445,7 @@ export function buildCharacterRig(
     }
 
     // Cozy red scarf around the neck with dangling tail!
-    const scarfRing = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.115, 12, 24), redFabricMat);
+    const scarfRing = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.115, 8, 16), redFabricMat);
     scarfRing.rotation.x = Math.PI * 0.5 + 0.14;
     scarfRing.position.set(0, 0.57, 0.05);
     bodyPivot.add(scarfRing);
