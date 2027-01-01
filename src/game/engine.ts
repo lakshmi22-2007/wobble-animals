@@ -1,0 +1,2503 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  type CharacterId,
+  CHARACTERS,
+  CHARACTER_MAP,
+  type FighterInput,
+  type FighterPhysicsState,
+  type GameMode,
+  type GamePhase,
+  type HudSnapshot,
+  type MapId,
+  MAP_MAP,
+  PHYSICS_CONFIG,
+  type ProjectedFighterHUD,
+  WEAPON_MAP,
+  WEAPONS,
+  type WeaponId,
+} from './types';
+import {
+  calculateVelocityDamage,
+  computeBalanceStrength,
+  computeBotInput,
+  computeExplosionImpulse,
+  computeShrinkRatio,
+  evaluateRoundOutcome,
+  isEliminatedByBounds,
+  isPointOnArena,
+  rankMatchStandings,
+  stepStamina,
+} from './rules';
+import {
+  type ArticulatedCharacterRig,
+  buildCharacterRig,
+  createCharacterTexturePack,
+  type CharacterTexturePack,
+} from './characterModels';
+import {
+  buildParachuteMesh,
+  buildWeaponMesh,
+  createWeaponTexturePack,
+  type WeaponTexturePack,
+} from './weaponModels';
+import { type ArenaBundle, buildArena } from './arenas';
+import { GameAudio } from './audio';
+import { type ControlConfig, loadControls } from './controls';
+import { buildWinnerPodium, type PodiumBundle } from './podium';
+import type {
+  OnlineRoomInfo,
+  PartyNetClient,
+  SyncedMatchState,
+} from './net';
+
+interface WorldWeapon {
+  id: number;
+  weaponId: WeaponId;
+  mesh: THREE.Group;
+  parachute: THREE.Group | null;
+  dropShadow: THREE.Mesh | null;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotY: number;
+  durability: number;
+  ownerId: number | null;
+  fuseTimer: number;
+  lastBeepSec: number;
+  fallingWithChute: boolean;
+}
+
+interface ParticleSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  scale: number;
+  color: THREE.Color;
+}
+
+interface FighterEntity {
+  state: FighterPhysicsState;
+  rig: ArticulatedCharacterRig;
+  heldMesh: THREE.Group | null;
+  heldWeaponDurability: number;
+  squashX: number;
+  squashY: number;
+  bodyPitch: number;
+  bodyRoll: number;
+  fallAngle: number;
+  wasGrounded: boolean;
+  dustTimer: number;
+}
+
+const PARTICLE_POOL_SIZE = 180;
+const _scratchVec = new THREE.Vector3();
+const _scratchMat = new THREE.Matrix4();
+const _scratchQuat = new THREE.Quaternion();
+const _scratchScale = new THREE.Vector3();
+const _camTarget = new THREE.Vector3();
+const _camDesiredPos = new THREE.Vector3();
+const _zeroColor = new THREE.Color(0xffffff);
+
+const SPAWN_POSITIONS: Array<[number, number]> = [
+  [-6.8, 2.6],
+  [6.8, -2.4],
+  [-2.6, 6.2],
+  [2.8, -6.2],
+];
+
+const PLAYER_RING_COLORS = ['#ffd447', '#ff6d6d', '#58e0ff', '#9bf257'];
+
+export class WobbleAnimalsEngine {
+  private container: HTMLElement;
+  private onHudUpdate: (snapshot: HudSnapshot) => void;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private keyLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private rimLight: THREE.DirectionalLight;
+  private isSoftwareGl: boolean;
+  private maxAnisotropy: number;
+  private audio = new GameAudio();
+
+  private charTextures: CharacterTexturePack;
+  private weaponTextures: WeaponTexturePack;
+
+  // Showcase stage objects
+  private showcaseGroup = new THREE.Group();
+  private showcaseRig: ArticulatedCharacterRig | null = null;
+  private showcaseFloor: THREE.Mesh;
+  private showcasePopScale = 1;
+  private pointerNormX = 0;
+  private pointerNormY = 0;
+
+  // Festive 3D Winner Podium state
+  private podiumBundle: PodiumBundle | null = null;
+  private podiumRigs: ArticulatedCharacterRig[] = [];
+  private confettiTimer = 0;
+
+  // Editable controls & input buffering
+  private controls: ControlConfig = loadControls();
+  private inputSuspended = false;
+  private jumpBuffer = 0;
+  private punchBuffer = 0;
+  private dropkickBuffer = 0;
+  private grabBuffer = 0;
+  private p2JumpBuffer = 0;
+  private p2PunchBuffer = 0;
+  private p2DropkickBuffer = 0;
+
+  // Online multiplayer room state
+  private netClient: PartyNetClient | null = null;
+  private onlineRoom: OnlineRoomInfo | null = null;
+  private onlineYouId: string | null = null;
+  private onlineIsHost = false;
+  private onlineLocalSlot: 1 | 2 | 3 | 4 = 1;
+  private remoteInputs = new Map<number, FighterInput>();
+  private onlineSlotIsHuman = new Map<number, boolean>();
+  private onlineSlotNames = new Map<number, string>();
+  private netSyncAccum = 0;
+  private guestInputAccum = 0;
+  private guestTargets = new Map<number, { x: number; y: number; z: number; yaw: number }>();
+
+  // Active arena state
+  private arena: ArenaBundle | null = null;
+  private mode: GameMode = '1p';
+  private mapId: MapId = 'toy_ring';
+  private selectedCharacter: CharacterId = 'corgi';
+  private phase: GamePhase = 'title';
+  private phaseBeforePause: 'playing' | 'countdown' = 'playing';
+  private roundNumber = 1;
+  private countdownTimer = 0;
+  private lastCountdownInt = 4;
+  private roundElapsed = 0;
+  private roundEndTimer = 0;
+  private hitstopTimer = 0;
+  private trauma = 0;
+  private hitBanner: string | null = null;
+  private hitBannerTimer = 0;
+  private roundWinnerName: string | null = null;
+  private roundWinnerCharacter: CharacterId | null = null;
+  private matchWinnerName: string | null = null;
+  private matchWinnerCharacter: CharacterId | null = null;
+
+  // Dynamic entities
+  private fighters: FighterEntity[] = [];
+  private weapons: WorldWeapon[] = [];
+  private nextEntityId = 1;
+  private weaponSpawnTimer = 3.2;
+  private hazardTimer = 8.0;
+  private hazardActive = false;
+  private hazardWarning = '';
+  private hazardActiveTimer = 0;
+  private arenaTiltZ = 0;
+  private arenaWindX = 0;
+  private suddenDeathAnnounced = false;
+
+  // Zero-GC instanced particle pool
+  private particles: ParticleSlot[] = [];
+  private particleMesh: THREE.InstancedMesh;
+  private particleCursor = 0;
+
+  // Loop & input state
+  private frameId = 0;
+  private disposed = false;
+  private lastTimeMs = 0;
+  private hudEmitAccum = 0;
+  private keys = new Set<string>();
+  private justPressed = new Set<string>();
+  private mousePunchQueued = false;
+  private mouseDropkickQueued = false;
+  private resizeObserver: ResizeObserver | null = null;
+  private simClock = 0;
+
+  constructor(container: HTMLElement, onHudUpdate: (snapshot: HudSnapshot) => void) {
+    this.container = container;
+    this.onHudUpdate = onHudUpdate;
+
+    this.isSoftwareGl = (() => {
+      const probe = document.createElement('canvas');
+      const gl = probe.getContext('webgl2');
+      if (!gl) return true;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      const gpu = String(gl.getParameter(param));
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    })();
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.84;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
+
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+    this.renderer.setSize(width, height);
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x6ec7f7);
+    this.scene.fog = new THREE.Fog(0x9bd7f7, 24, 72);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(44, width / Math.max(1, height), 0.1, 180);
+    this.camera.position.set(0, 2.2, 6.2);
+
+    this.hemiLight = new THREE.HemisphereLight(0xfff9ee, 0x3b96d4, 0.64);
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight(0xfff2d8, 1.52);
+    this.keyLight.position.set(8, 16, 11);
+    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.camera.near = 2;
+    this.keyLight.shadow.camera.far = 45;
+    const sd = 13;
+    this.keyLight.shadow.camera.left = -sd;
+    this.keyLight.shadow.camera.right = sd;
+    this.keyLight.shadow.camera.top = sd;
+    this.keyLight.shadow.camera.bottom = -sd;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.02;
+    this.scene.add(this.keyLight);
+
+    this.rimLight = new THREE.DirectionalLight(0xd2f1ff, 0.55);
+    this.rimLight.position.set(-9, 8, -9);
+    this.scene.add(this.rimLight);
+
+    this.charTextures = createCharacterTexturePack();
+    this.weaponTextures = createWeaponTexturePack();
+
+    // Instanced particle ring buffer
+    const pGeo = new THREE.SphereGeometry(0.18, 6, 6);
+    const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 });
+    this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, PARTICLE_POOL_SIZE);
+    this.particleMesh.frustumCulled = false;
+    this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: -99,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 1,
+        scale: 0,
+        color: new THREE.Color(0xffffff),
+      });
+      _scratchMat.makeScale(0, 0, 0);
+      this.particleMesh.setMatrixAt(i, _scratchMat);
+      this.particleMesh.setColorAt(i, _zeroColor);
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.particleMesh);
+
+    // Cheerful sky pedestal showcase (framed cleanly above the bottom avatar bar)
+    this.showcaseFloor = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.36, 1.5, 0.34, 36),
+      new THREE.MeshStandardMaterial({ color: 0xffd98a, roughness: 0.58 }),
+    );
+    this.showcaseFloor.position.set(1.55, -0.17, 0.2);
+    this.showcaseFloor.receiveShadow = true;
+    this.showcaseGroup.add(this.showcaseFloor);
+
+    const pedRim = new THREE.Mesh(
+      new THREE.TorusGeometry(1.37, 0.08, 10, 36),
+      new THREE.MeshStandardMaterial({ color: 0xff623b, roughness: 0.35 }),
+    );
+    pedRim.rotation.x = Math.PI * 0.5;
+    pedRim.position.set(1.55, 0.0, 0.2);
+    this.showcaseGroup.add(pedRim);
+
+    this.scene.add(this.showcaseGroup);
+    this.setShowcaseCharacter('corgi');
+
+    this.bindEvents();
+    this.lastTimeMs = performance.now();
+    this.emitHud();
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+    this.loop();
+  }
+
+  public setMuted(muted: boolean): void {
+    this.audio.muted = muted;
+  }
+
+  public setSelectedCharacter(id: CharacterId): void {
+    this.selectedCharacter = id;
+    if (this.phase === 'title') {
+      this.setShowcaseCharacter(id);
+    }
+  }
+
+  public setMode(mode: GameMode): void {
+    this.mode = mode;
+    this.emitHud();
+  }
+
+  public setMap(mapId: MapId): void {
+    this.mapId = mapId;
+    this.emitHud();
+  }
+
+  private setShowcaseCharacter(id: CharacterId): void {
+    if (this.showcaseRig) {
+      this.showcaseGroup.remove(this.showcaseRig.root);
+    }
+    const spec = CHARACTER_MAP[id];
+    this.showcaseRig = buildCharacterRig(id, spec.ringColor, this.charTextures);
+    this.showcaseRig.root.position.set(1.55, 0, 0.2);
+    this.showcaseRig.root.rotation.y = -0.36;
+    this.showcaseRig.baseRing.visible = false;
+    this.showcaseGroup.add(this.showcaseRig.root);
+    this.showcasePopScale = 0.78;
+
+    this.scene.background = new THREE.Color(spec.stageBgTop);
+    this.scene.fog = new THREE.Fog(spec.stageBgBottom, 18, 56);
+  }
+
+  public setControls(cfg: ControlConfig): void {
+    this.controls = cfg;
+    this.emitHud();
+  }
+
+  public setInputSuspended(suspended: boolean): void {
+    this.inputSuspended = suspended;
+    if (suspended) {
+      this.keys.clear();
+      this.justPressed.clear();
+      this.clearInputBuffers();
+    }
+  }
+
+  private clearInputBuffers(): void {
+    this.jumpBuffer = 0;
+    this.punchBuffer = 0;
+    this.dropkickBuffer = 0;
+    this.grabBuffer = 0;
+    this.p2JumpBuffer = 0;
+    this.p2PunchBuffer = 0;
+    this.p2DropkickBuffer = 0;
+    this.mousePunchQueued = false;
+    this.mouseDropkickQueued = false;
+  }
+
+  public startMatch(characterId?: CharacterId, mapId?: MapId, mode?: GameMode): void {
+    this.audio.unlock();
+    this.clearPodium();
+    this.netClient = null;
+    this.onlineRoom = null;
+    this.onlineYouId = null;
+    this.onlineIsHost = false;
+    this.onlineSlotIsHuman.clear();
+    this.onlineSlotNames.clear();
+    this.remoteInputs.clear();
+    this.guestTargets.clear();
+
+    if (characterId) this.selectedCharacter = characterId;
+    if (mapId) this.mapId = mapId;
+    if (mode && mode !== 'online') this.mode = mode;
+    this.roundNumber = 1;
+    this.matchWinnerName = null;
+    this.matchWinnerCharacter = null;
+
+    this.showcaseGroup.visible = false;
+    this.rebuildArena();
+    this.spawnFighters(true);
+    this.beginRoundCountdown();
+    this.keys.clear();
+    this.justPressed.clear();
+    this.clearInputBuffers();
+    this.setBodyState('playing');
+    this.emitHud();
+  }
+
+  public startOnlineMatch(room: OnlineRoomInfo, youId: string, client: PartyNetClient): void {
+    this.audio.unlock();
+    this.clearPodium();
+    this.mode = 'online';
+    this.mapId = room.mapId;
+    this.onlineRoom = room;
+    this.onlineYouId = youId;
+    this.onlineIsHost = room.hostId === youId;
+    this.netClient = client;
+    this.remoteInputs.clear();
+    this.guestTargets.clear();
+    this.onlineSlotIsHuman.clear();
+    this.onlineSlotNames.clear();
+
+    const me = room.players.find((p) => p.id === youId);
+    this.onlineLocalSlot = me?.slot ?? 1;
+    if (me) this.selectedCharacter = me.characterId;
+
+    for (const p of room.players) {
+      this.onlineSlotIsHuman.set(p.slot, true);
+      this.onlineSlotNames.set(p.slot, p.name);
+    }
+
+    this.roundNumber = 1;
+    this.matchWinnerName = null;
+    this.matchWinnerCharacter = null;
+
+    this.showcaseGroup.visible = false;
+    this.rebuildArena();
+    this.spawnFighters(true);
+    this.beginRoundCountdown();
+    this.keys.clear();
+    this.justPressed.clear();
+    this.clearInputBuffers();
+    this.setBodyState('playing');
+    this.emitHud();
+  }
+
+  public applyRemoteInput(slot: 1 | 2 | 3 | 4, input: FighterInput): void {
+    if (!this.onlineIsHost || !input) return;
+    this.remoteInputs.set(slot, input);
+  }
+
+  public handlePeerLeft(playerId: string): void {
+    if (!this.onlineRoom) return;
+    const leaving = this.onlineRoom.players.find((p) => p.id === playerId);
+    if (leaving) {
+      this.onlineSlotIsHuman.set(leaving.slot, false);
+      const fe = this.fighters.find((f) => f.state.playerSlot === leaving.slot);
+      if (fe) {
+        fe.state.isPlayer = false;
+        fe.state.isLocalPlayer = false;
+        fe.state.name = `${CHARACTER_MAP[fe.state.characterId].name} (Bot)`;
+      }
+      this.remoteInputs.delete(leaving.slot);
+    }
+    this.onlineRoom = {
+      ...this.onlineRoom,
+      players: this.onlineRoom.players.filter((p) => p.id !== playerId),
+    };
+  }
+
+  public applySyncedState(state: SyncedMatchState): void {
+    if (this.mode !== 'online' || this.onlineIsHost) return;
+    const prevMap = this.mapId;
+    if (state.mapId && state.mapId !== prevMap) {
+      this.mapId = state.mapId;
+      this.rebuildArena();
+    }
+    const prevPhase = this.phase;
+    this.phase = state.phase;
+    this.roundNumber = state.roundNumber;
+    this.countdownTimer = state.countdownTimer;
+    this.roundElapsed = state.roundElapsed;
+    this.hazardActive = state.hazardActive;
+    this.hazardWarning = state.hazardWarning;
+    this.hitBanner = state.hitBanner;
+    this.roundWinnerName = state.roundWinnerName;
+    this.roundWinnerCharacter = state.roundWinnerCharacter;
+    this.matchWinnerName = state.matchWinnerName;
+    this.matchWinnerCharacter = state.matchWinnerCharacter;
+
+    // Ensure matching fighter count & character rigs
+    for (const sf of state.fighters) {
+      let fe = this.fighters.find((f) => f.state.playerSlot === sf.playerSlot);
+      if (!fe) {
+        const rig = buildCharacterRig(sf.characterId, sf.ringColor, this.charTextures);
+        this.scene.add(rig.root);
+        fe = {
+          state: {
+            ...sf,
+            isLocalPlayer: sf.playerSlot === this.onlineLocalSlot,
+            maxHp: 100,
+            maxStamina: 100,
+            balanceStrength: 1,
+            attackCooldown: 0,
+            aiState: 'roam',
+            aiDecisionTimer: 0,
+            aiTargetId: null,
+            aiRoamX: 0,
+            aiRoamZ: 0,
+          },
+          rig,
+          heldMesh: null,
+          heldWeaponDurability: 0,
+          squashX: 1,
+          squashY: 1,
+          bodyPitch: 0,
+          bodyRoll: 0,
+          fallAngle: 0,
+          wasGrounded: true,
+          dustTimer: 0,
+        };
+        this.fighters.push(fe);
+      }
+      const st = fe.state;
+      st.id = sf.id;
+      st.name = sf.name;
+      st.isPlayer = sf.isPlayer;
+      st.isLocalPlayer = sf.playerSlot === this.onlineLocalSlot;
+      st.vx = sf.vx;
+      st.vy = sf.vy;
+      st.vz = sf.vz;
+      st.grounded = sf.grounded;
+      st.hp = sf.hp;
+      st.stamina = sf.stamina;
+      st.exhausted = sf.exhausted;
+      st.koTimer = sf.koTimer;
+      st.hitFlash = sf.hitFlash;
+      st.alive = sf.alive;
+      st.grabbedFighterId = sf.grabbedFighterId;
+      st.dropkickTimer = sf.dropkickTimer;
+      st.punchAnim = sf.punchAnim;
+      st.grabAnim = sf.grabAnim;
+      st.wobblePhase = sf.wobblePhase;
+      st.wobbleAmp = sf.wobbleAmp;
+      st.roundsWon = sf.roundsWon;
+      st.kosDealt = sf.kosDealt;
+      if (st.heldWeaponId !== sf.heldWeaponId) {
+        this.clearHeldWeapon(fe);
+        if (sf.heldWeaponId) {
+          st.heldWeaponId = sf.heldWeaponId;
+          fe.heldMesh = buildWeaponMesh(sf.heldWeaponId, this.weaponTextures);
+          fe.rig.weaponSocket.add(fe.heldMesh);
+        }
+      }
+      this.guestTargets.set(sf.playerSlot, { x: sf.x, y: sf.y, z: sf.z, yaw: sf.yaw });
+    }
+
+    // Sync world weapons (lightweight diff by id)
+    const aliveIds = new Set(state.weapons.map((w) => w.id));
+    for (let i = this.weapons.length - 1; i >= 0; i--) {
+      if (!aliveIds.has(this.weapons[i].id)) {
+        const w = this.weapons[i];
+        this.scene.remove(w.mesh);
+        if (w.dropShadow) this.scene.remove(w.dropShadow);
+        this.weapons.splice(i, 1);
+      }
+    }
+    for (const sw of state.weapons) {
+      let localW = this.weapons.find((w) => w.id === sw.id);
+      if (!localW) {
+        const mesh = buildWeaponMesh(sw.weaponId, this.weaponTextures);
+        let parachute: THREE.Group | null = null;
+        let dropShadow: THREE.Mesh | null = null;
+        if (sw.fallingWithChute) {
+          parachute = buildParachuteMesh();
+          mesh.add(parachute);
+          dropShadow = new THREE.Mesh(
+            new THREE.RingGeometry(0.45, 0.65, 24),
+            new THREE.MeshBasicMaterial({
+              color: sw.weaponId === 'bomb' ? 0xff453a : 0x1d2633,
+              transparent: true,
+              opacity: 0.62,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            }),
+          );
+          dropShadow.rotation.x = -Math.PI * 0.5;
+          this.scene.add(dropShadow);
+        }
+        this.scene.add(mesh);
+        localW = {
+          id: sw.id,
+          weaponId: sw.weaponId,
+          mesh,
+          parachute,
+          dropShadow,
+          x: sw.x,
+          y: sw.y,
+          z: sw.z,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          rotY: sw.rotY,
+          durability: 1,
+          ownerId: null,
+          fuseTimer: sw.fuseTimer,
+          lastBeepSec: 6,
+          fallingWithChute: sw.fallingWithChute,
+        };
+        this.weapons.push(localW);
+      }
+      localW.x = sw.x;
+      localW.y = sw.y;
+      localW.z = sw.z;
+      localW.rotY = sw.rotY;
+      localW.fuseTimer = sw.fuseTimer;
+      if (!sw.fallingWithChute && localW.fallingWithChute) {
+        localW.fallingWithChute = false;
+        if (localW.parachute) {
+          localW.mesh.remove(localW.parachute);
+          localW.parachute = null;
+        }
+        if (localW.dropShadow) {
+          this.scene.remove(localW.dropShadow);
+          localW.dropShadow = null;
+        }
+      }
+      localW.mesh.position.set(localW.x, localW.y, localW.z);
+      localW.mesh.rotation.y = localW.rotY;
+      if (localW.dropShadow) {
+        const s = THREE.MathUtils.clamp(1.3 - localW.y * 0.08, 0.5, 1.3);
+        localW.dropShadow.scale.set(s, s, 1);
+        localW.dropShadow.position.set(localW.x, 0.04, localW.z);
+      }
+    }
+
+    if (prevPhase !== 'gameover' && state.phase === 'gameover') {
+      this.enterPodiumShowcase();
+      this.setBodyState('gameover');
+    } else if (state.phase !== 'gameover' && this.podiumBundle) {
+      this.clearPodium();
+    }
+    this.emitHud();
+  }
+
+  public playSyncedSfx(event: string): void {
+    switch (event) {
+      case 'jump': this.audio.playJump(); break;
+      case 'hit': this.audio.playHit(null, false); break;
+      case 'hit_pan': this.audio.playHit('pan', true); break;
+      case 'ko': this.audio.playKO(); break;
+      case 'explosion': this.audio.playExplosion(); break;
+      case 'victory': this.audio.playVictory(); break;
+      case 'boing': this.audio.playBumperBoing(); break;
+      case 'pickup': this.audio.playPickup(); break;
+    }
+  }
+
+  private emitSfx(event: string): void {
+    if (this.mode === 'online' && this.onlineIsHost && this.netClient) {
+      this.netClient.sendSfxEvent(event);
+    }
+  }
+
+  public returnToTitle(): void {
+    this.clearPodium();
+    this.clearArenaEntities();
+    if (this.arena) {
+      this.scene.remove(this.arena.group);
+      this.arena = null;
+    }
+    this.netClient = null;
+    this.onlineRoom = null;
+    this.onlineIsHost = false;
+    this.phase = 'title';
+    this.showcaseGroup.visible = true;
+    this.setShowcaseCharacter(this.selectedCharacter);
+    this.hemiLight.intensity = 0.64;
+    this.keyLight.intensity = 1.52;
+    this.setBodyState('title');
+    this.emitHud();
+  }
+
+  public togglePause(): void {
+    if (this.mode === 'online') return; // Online matches cannot pause everyone mid-fight
+    if (this.phase === 'playing' || this.phase === 'countdown') {
+      this.phaseBeforePause = this.phase;
+      this.phase = 'paused';
+      this.setBodyState('paused');
+      this.emitHud();
+    } else if (this.phase === 'paused') {
+      this.phase = this.phaseBeforePause;
+      this.keys.clear();
+      this.clearInputBuffers();
+      this.lastTimeMs = performance.now();
+      this.setBodyState('playing');
+      this.emitHud();
+    }
+  }
+
+  public restartRound(): void {
+    if (this.mode === 'online' && !this.onlineIsHost) return;
+    this.audio.unlock();
+    this.clearPodium();
+    this.rebuildArena();
+    this.spawnFighters(false);
+    this.beginRoundCountdown();
+    this.keys.clear();
+    this.justPressed.clear();
+    this.clearInputBuffers();
+    this.setBodyState('playing');
+    this.emitHud();
+  }
+
+  private setBodyState(state: string): void {
+    if (typeof document !== 'undefined') {
+      document.body.dataset.state = state;
+    }
+  }
+
+  private rebuildArena(): void {
+    if (this.arena) {
+      this.scene.remove(this.arena.group);
+      this.arena = null;
+    }
+    this.arena = buildArena(this.mapId, this.maxAnisotropy, this.isSoftwareGl);
+    this.scene.add(this.arena.group);
+
+    if (this.mapId === 'toy_ring') {
+      this.scene.background = new THREE.Color(0x7acdf7);
+      this.scene.fog = new THREE.Fog(0xabe1fc, 28, 86);
+      this.hemiLight.color.setHex(0xfff9ee);
+      this.hemiLight.groundColor.setHex(0x4a9bd1);
+      this.hemiLight.intensity = 0.85;
+      this.keyLight.color.setHex(0xfff5de);
+      this.keyLight.intensity = 1.75;
+    } else if (this.mapId === 'broken_arrow') {
+      this.scene.background = new THREE.Color(0x9ac6ed);
+      this.scene.fog = new THREE.Fog(0xd8e8f7, 26, 78);
+      this.hemiLight.color.setHex(0xe8f4ff);
+      this.hemiLight.groundColor.setHex(0xffffff);
+      this.hemiLight.intensity = 0.85;
+      this.keyLight.color.setHex(0xfff7e6);
+      this.keyLight.intensity = 1.75;
+    } else {
+      this.scene.background = new THREE.Color(0x5bbfd6);
+      this.scene.fog = new THREE.Fog(0x8bd9e6, 24, 72);
+      this.hemiLight.color.setHex(0xd4f6ff);
+      this.hemiLight.groundColor.setHex(0x285c6c);
+      this.hemiLight.intensity = 0.82;
+      this.keyLight.color.setHex(0xfff4d6);
+      this.keyLight.intensity = 1.7;
+    }
+  }
+
+  private clearPodium(): void {
+    if (this.podiumBundle) {
+      this.scene.remove(this.podiumBundle.group);
+      this.podiumBundle = null;
+    }
+    for (const r of this.podiumRigs) {
+      this.scene.remove(r.root);
+    }
+    this.podiumRigs = [];
+  }
+
+  private enterPodiumShowcase(): void {
+    this.clearPodium();
+    // Hide arena so the festive 3D Winner Podium takes center stage!
+    if (this.arena) this.arena.group.visible = false;
+    for (const f of this.fighters) f.rig.root.visible = false;
+    for (const w of this.weapons) {
+      w.mesh.visible = false;
+      if (w.dropShadow) w.dropShadow.visible = false;
+    }
+
+    this.podiumBundle = buildWinnerPodium();
+    this.scene.add(this.podiumBundle.group);
+    this.scene.background = new THREE.Color(0x6ec7f7);
+    this.scene.fog = new THREE.Fog(0x9bd7f7, 18, 52);
+
+    const ranked = rankMatchStandings(this.fighters.map((f) => f.state)).slice(0, 3);
+    for (let i = 0; i < ranked.length; i++) {
+      const f = ranked[i];
+      const pos = this.podiumBundle.standPositions[i];
+      const rig = buildCharacterRig(f.characterId, f.ringColor, this.charTextures);
+      rig.root.position.set(pos.x, pos.y, pos.z);
+      rig.root.rotation.y = 0.08 * (i === 1 ? 1 : i === 2 ? -1 : 0);
+      rig.contactShadow.position.y = 0.02;
+      rig.baseRing.visible = false;
+      rig.playerHalo.visible = f.isLocalPlayer;
+      rig.playerHalo.position.y = 0.025;
+      this.scene.add(rig.root);
+      this.podiumRigs.push(rig);
+    }
+    this.spawnParticles(0, 4.2, 0, 32, 0xffe454, 6.5, 1.4, 1.2);
+    this.spawnParticles(0, 4.2, 0, 24, 0xff6f9c, 6.0, 1.3, 1.1);
+    this.confettiTimer = 0.55;
+  }
+
+  private stepPodiumAnimation(dt: number): void {
+    const ranked = rankMatchStandings(this.fighters.map((f) => f.state)).slice(0, 3);
+    for (let i = 0; i < this.podiumRigs.length; i++) {
+      const rig = this.podiumRigs[i];
+      const pos = this.podiumBundle?.standPositions[i];
+      if (!pos) continue;
+      const bounceSpeed = i === 0 ? 6.2 : 4.8;
+      const bounceHeight = i === 0 ? 0.34 : i === 1 ? 0.2 : 0.14;
+      const hop = Math.abs(Math.sin(this.simClock * bounceSpeed + i * 1.1)) * bounceHeight;
+      rig.root.position.y = pos.y + hop;
+      rig.leftArmPivot.rotation.x = -2.4 + Math.sin(this.simClock * 8 + i) * 0.45;
+      rig.rightArmPivot.rotation.x = -2.4 - Math.sin(this.simClock * 8 + i) * 0.45;
+      if (rig.tailPivot) rig.tailPivot.rotation.y = Math.sin(this.simClock * 9 + i) * 0.45;
+      if (ranked[i]?.isLocalPlayer) {
+        const pulse = 1 + Math.sin(this.simClock * 6) * 0.08;
+        rig.playerHalo.scale.set(pulse, pulse, 1);
+      }
+    }
+    this.confettiTimer -= dt;
+    if (this.confettiTimer <= 0) {
+      this.confettiTimer = 0.7;
+      const colors = [0xffe454, 0xff6f4a, 0x58e0ff, 0x9bf257, 0xff6ea8];
+      const col = colors[Math.floor(Math.random() * colors.length)];
+      this.spawnParticles((Math.random() - 0.5) * 6, 4.6, (Math.random() - 0.5) * 2, 10, col, 4.5, 1.4, 1.0);
+    }
+    this.camera.position.lerp(_camDesiredPos.set(0, 3.6, 10.2), 1 - Math.exp(-4 * dt));
+    this.camera.lookAt(_camTarget.set(0, 1.85, 0));
+  }
+
+  private clearArenaEntities(): void {
+    for (const f of this.fighters) {
+      this.scene.remove(f.rig.root);
+    }
+    this.fighters = [];
+    for (const w of this.weapons) {
+      if (w.parachute) w.mesh.remove(w.parachute);
+      this.scene.remove(w.mesh);
+      if (w.dropShadow) this.scene.remove(w.dropShadow);
+    }
+    this.weapons = [];
+  }
+
+  private spawnFighters(resetScores: boolean): void {
+    const prevWins = new Map<number, { wins: number; kos: number }>();
+    if (!resetScores) {
+      for (const f of this.fighters) {
+        prevWins.set(f.state.id, { wins: f.state.roundsWon, kos: f.state.kosDealt });
+      }
+    }
+    this.clearArenaEntities();
+
+    let poolIds: CharacterId[] = [];
+    if (this.mode === 'online' && this.onlineRoom) {
+      const taken = new Set<CharacterId>();
+      const bySlot = new Map<number, CharacterId>();
+      for (const p of this.onlineRoom.players) {
+        bySlot.set(p.slot, p.characterId);
+        taken.add(p.characterId);
+      }
+      const fallbacks = CHARACTERS.map((c) => c.id);
+      for (let slot = 1; slot <= 4; slot++) {
+        if (bySlot.has(slot)) {
+          poolIds.push(bySlot.get(slot)!);
+        } else {
+          const unused = fallbacks.find((id) => !taken.has(id)) ?? fallbacks[(slot - 1) % fallbacks.length];
+          taken.add(unused);
+          poolIds.push(unused);
+        }
+      }
+    } else {
+      poolIds = [this.selectedCharacter];
+      for (const c of CHARACTERS) {
+        if (c.id !== this.selectedCharacter && poolIds.length < 4) {
+          poolIds.push(c.id);
+        }
+      }
+    }
+
+    for (let i = 0; i < 4; i++) {
+      const slot = (i + 1) as 1 | 2 | 3 | 4;
+      const charId = poolIds[i];
+      const spec = CHARACTER_MAP[charId];
+      const ringColor = PLAYER_RING_COLORS[i];
+      const rig = buildCharacterRig(charId, ringColor, this.charTextures);
+      const [sx, sz] = SPAWN_POSITIONS[i];
+      rig.root.position.set(sx, 0.25, sz);
+      this.scene.add(rig.root);
+
+      const id = i + 1;
+      let isHuman = false;
+      let isLocalPlayer = false;
+      let label = spec.name;
+
+      if (this.mode === 'online') {
+        isHuman = Boolean(this.onlineSlotIsHuman.get(slot));
+        isLocalPlayer = slot === this.onlineLocalSlot;
+        label = this.onlineSlotNames.get(slot) ?? `${spec.name} (Bot)`;
+      } else {
+        isHuman = i === 0 || (this.mode === '2p' && i === 1);
+        isLocalPlayer = i === 0;
+        label = i === 0 ? `${spec.name} P1` : this.mode === '2p' && i === 1 ? `${spec.name} P2` : spec.name;
+      }
+
+      const saved = prevWins.get(id);
+
+      this.fighters.push({
+        state: {
+          id,
+          name: label,
+          characterId: charId,
+          isPlayer: isHuman,
+          isLocalPlayer,
+          playerSlot: slot,
+          ringColor,
+          x: sx,
+          y: 0.25,
+          z: sz,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          yaw: Math.atan2(-sx, -sz),
+          grounded: true,
+          hp: 100,
+          maxHp: 100,
+          stamina: 100,
+          maxStamina: 100,
+          exhausted: false,
+          koTimer: 0,
+          balanceStrength: 1,
+          hitFlash: 0,
+          alive: true,
+          heldWeaponId: null,
+          grabbedFighterId: null,
+          attackCooldown: 0,
+          dropkickTimer: 0,
+          punchAnim: 0,
+          grabAnim: 0,
+          aiState: 'roam',
+          aiDecisionTimer: 0,
+          aiTargetId: null,
+          aiRoamX: 0,
+          aiRoamZ: 0,
+          wobblePhase: i * 1.4,
+          wobbleAmp: 0,
+          roundsWon: saved ? saved.wins : 0,
+          kosDealt: saved ? saved.kos : 0,
+        },
+        rig,
+        heldMesh: null,
+        heldWeaponDurability: 0,
+        squashX: 1,
+        squashY: 1,
+        bodyPitch: 0,
+        bodyRoll: 0,
+        fallAngle: 0,
+        wasGrounded: true,
+        dustTimer: 0,
+      });
+    }
+
+    // Immediate parachute drop of a Frying Pan & Bomb so action starts fun right away!
+    this.spawnWeapon('pan', -3.2, 8.2, -1.6, true);
+    this.spawnWeapon('bomb', 3.4, 9.8, 1.4, true);
+  }
+
+  private beginRoundCountdown(): void {
+    this.phase = 'countdown';
+    this.countdownTimer = 2.4;
+    this.lastCountdownInt = 4;
+    this.roundElapsed = 0;
+    this.roundEndTimer = 0;
+    this.hitstopTimer = 0;
+    this.trauma = 0;
+    this.weaponSpawnTimer = 5.5;
+    this.hazardTimer = 7.5;
+    this.hazardActive = false;
+    this.hazardActiveTimer = 0;
+    this.hazardWarning = '';
+    this.arenaTiltZ = 0;
+    this.arenaWindX = 0;
+    this.suddenDeathAnnounced = false;
+    this.hitBanner = null;
+    this.hitBannerTimer = 0;
+    this.roundWinnerName = null;
+    this.roundWinnerCharacter = null;
+    this.clearInputBuffers();
+    if (this.arena) {
+      this.arena.group.visible = true;
+      this.arena.shrinkPlatformGroup.scale.set(1, 1, 1);
+      this.arena.shrinkPlatformGroup.position.x = 0;
+      this.arena.hazardRingMesh.visible = false;
+    }
+  }
+
+  private spawnWeapon(
+    weaponId: WeaponId,
+    x: number,
+    y: number,
+    z: number,
+    withParachute = false,
+  ): void {
+    const spec = WEAPON_MAP[weaponId];
+    const mesh = buildWeaponMesh(weaponId, this.weaponTextures);
+    mesh.position.set(x, y, z);
+
+    let parachute: THREE.Group | null = null;
+    let dropShadow: THREE.Mesh | null = null;
+    if (withParachute) {
+      parachute = buildParachuteMesh();
+      mesh.add(parachute);
+
+      dropShadow = new THREE.Mesh(
+        new THREE.RingGeometry(0.45, 0.65, 24),
+        new THREE.MeshBasicMaterial({
+          color: weaponId === 'bomb' ? 0xff453a : 0x1d2633,
+          transparent: true,
+          opacity: 0.62,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      dropShadow.rotation.x = -Math.PI * 0.5;
+      dropShadow.position.set(x, 0.04, z);
+      this.scene.add(dropShadow);
+    }
+
+    this.scene.add(mesh);
+    this.weapons.push({
+      id: this.nextEntityId++,
+      weaponId,
+      mesh,
+      parachute,
+      dropShadow,
+      x,
+      y,
+      z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      rotY: Math.random() * Math.PI * 2,
+      durability: spec.durability,
+      ownerId: null,
+      fuseTimer: weaponId === 'bomb' ? 5.2 : 0,
+      lastBeepSec: 6,
+      fallingWithChute: withParachute,
+    });
+  }
+
+  private spawnParticles(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    colorHex: number,
+    speed: number,
+    life = 0.55,
+    size = 1.0,
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const slot = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.random() * Math.PI * 0.65;
+      const spd = speed * (0.45 + Math.random() * 0.8);
+      slot.active = true;
+      slot.x = x;
+      slot.y = y;
+      slot.z = z;
+      slot.vx = Math.cos(theta) * Math.sin(phi) * spd;
+      slot.vy = Math.cos(phi) * spd * 0.9 + 1.2;
+      slot.vz = Math.sin(theta) * Math.sin(phi) * spd;
+      slot.life = life * (0.7 + Math.random() * 0.5);
+      slot.maxLife = slot.life;
+      slot.scale = size * (0.65 + Math.random() * 0.7);
+      slot.color.setHex(colorHex);
+    }
+  }
+
+  private showBanner(text: string): void {
+    this.hitBanner = text;
+    this.hitBannerTimer = 1.25;
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('mousemove', this.handlePointerMove);
+    window.addEventListener('mousedown', this.handleMouseDown);
+    window.addEventListener('contextmenu', this.handleContextMenu);
+    window.addEventListener('blur', this.handleBlur);
+    document.addEventListener('visibilitychange', this.handleBlur);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(this.container);
+  }
+
+  private handleResize(): void {
+    if (this.disposed) return;
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = width / Math.max(1, height);
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+  }
+
+  private handleKeyDown = (e: KeyboardEvent): void => {
+    if (this.inputSuspended) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
+    const code = e.code;
+    const p1 = this.controls.p1;
+    const p2 = this.controls.p2;
+    if (
+      ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)
+    ) {
+      e.preventDefault();
+    }
+    this.audio.unlock();
+    if (!this.keys.has(code)) {
+      this.justPressed.add(code);
+      // Buffer action inputs for crisp, forgiving feel!
+      const buf = PHYSICS_CONFIG.inputBufferSec;
+      if (code === p1.jump) this.jumpBuffer = buf;
+      if (code === p1.punch) this.punchBuffer = buf;
+      if (code === p1.dropkick) this.dropkickBuffer = buf;
+      if (code === p1.grab || code === 'KeyE') this.grabBuffer = buf;
+      if (this.mode === '2p') {
+        if (code === p2.jump || code === 'ShiftLeft') this.p2JumpBuffer = buf;
+        if (code === p2.punch) this.p2PunchBuffer = buf;
+        if (code === p2.dropkick) this.p2DropkickBuffer = buf;
+      }
+    }
+    this.keys.add(code);
+
+    if (code === 'KeyM') {
+      this.audio.muted = !this.audio.muted;
+    } else if (code === 'Escape' || code === 'KeyP') {
+      if (this.phase === 'playing' || this.phase === 'countdown' || this.phase === 'paused') {
+        this.togglePause();
+      }
+    } else if (code === 'KeyR' && (this.phase === 'playing' || this.phase === 'paused')) {
+      this.restartRound();
+    }
+  };
+
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  private handlePointerMove = (e: MouseEvent): void => {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this.pointerNormX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNormY = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+  };
+
+  private handleMouseDown = (e: MouseEvent): void => {
+    if (this.inputSuspended || this.phase !== 'playing') return;
+    if ((e.target as HTMLElement)?.closest('button')) return;
+    this.audio.unlock();
+    if (e.button === 0) {
+      this.mousePunchQueued = true;
+      this.punchBuffer = PHYSICS_CONFIG.inputBufferSec;
+    }
+    if (e.button === 2) {
+      this.mouseDropkickQueued = true;
+      this.dropkickBuffer = PHYSICS_CONFIG.inputBufferSec;
+    }
+  };
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    if (this.phase === 'playing') e.preventDefault();
+  };
+
+  private handleBlur = (): void => {
+    this.keys.clear();
+    this.justPressed.clear();
+    this.clearInputBuffers();
+  };
+
+  private readPlayerInput(slot: 1 | 2): FighterInput {
+    let moveX = 0;
+    let moveZ = 0;
+    let jump = false;
+    let punch = false;
+    let dropkick = false;
+    let grab = false;
+    let sprint = false;
+
+    if (slot === 1) {
+      const b = this.controls.p1;
+      if (this.keys.has(b.left) || (this.mode !== '2p' && this.keys.has('ArrowLeft'))) moveX -= 1;
+      if (this.keys.has(b.right) || (this.mode !== '2p' && this.keys.has('ArrowRight'))) moveX += 1;
+      if (this.keys.has(b.up) || (this.mode !== '2p' && this.keys.has('ArrowUp'))) moveZ -= 1;
+      if (this.keys.has(b.down) || (this.mode !== '2p' && this.keys.has('ArrowDown'))) moveZ += 1;
+      jump = this.jumpBuffer > 0 || this.justPressed.has(b.jump);
+      punch = this.punchBuffer > 0 || this.justPressed.has(b.punch) || this.mousePunchQueued;
+      dropkick = this.dropkickBuffer > 0 || this.justPressed.has(b.dropkick) || this.mouseDropkickQueued;
+      grab = this.keys.has(b.grab) || this.keys.has('KeyE') || this.grabBuffer > 0;
+      sprint = this.keys.has('KeyQ');
+      this.mousePunchQueued = false;
+      this.mouseDropkickQueued = false;
+    } else {
+      const b = this.controls.p2;
+      if (this.keys.has(b.left)) moveX -= 1;
+      if (this.keys.has(b.right)) moveX += 1;
+      if (this.keys.has(b.up)) moveZ -= 1;
+      if (this.keys.has(b.down)) moveZ += 1;
+      jump = this.p2JumpBuffer > 0 || this.justPressed.has(b.jump) || this.justPressed.has('ShiftLeft');
+      punch = this.p2PunchBuffer > 0 || this.justPressed.has(b.punch);
+      dropkick = this.p2DropkickBuffer > 0 || this.justPressed.has(b.dropkick);
+      grab = this.keys.has(b.grab);
+    }
+
+    const len = Math.hypot(moveX, moveZ);
+    if (len > 1) {
+      moveX /= len;
+      moveZ /= len;
+    }
+    return { moveX, moveZ, jump, punch, dropkick, grab, sprint };
+  }
+
+  private loop = (): void => {
+    if (this.disposed) return;
+    const now = performance.now();
+    const rawDt = Math.max(0.001, (now - this.lastTimeMs) / 1000);
+    this.lastTimeMs = now;
+    const dt = Math.min(rawDt, 0.05);
+    this.simClock += dt;
+
+    if (this.phase === 'title') {
+      this.stepShowcase(dt);
+    } else if (this.phase !== 'paused') {
+      this.stepArenaFrame(dt);
+    }
+
+    this.stepParticles(dt);
+    this.renderer.render(this.scene, this.camera);
+
+    this.hudEmitAccum += dt;
+    if (this.hudEmitAccum >= 0.075) {
+      this.hudEmitAccum = 0;
+      this.emitHud();
+    }
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.loop);
+    } else {
+      this.frameId = requestAnimationFrame(this.loop);
+    }
+  };
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private stepShowcase(dt: number): void {
+    if (!this.showcaseRig) return;
+    this.showcasePopScale = THREE.MathUtils.damp(this.showcasePopScale, 1, 10, dt);
+    const breath = Math.sin(this.simClock * 2.5) * 0.025;
+    this.showcaseRig.root.scale.set(
+      this.showcasePopScale * (1 - breath * 0.4),
+      this.showcasePopScale * (1 + breath),
+      this.showcasePopScale * (1 - breath * 0.4),
+    );
+    const targetYaw = -0.32 + this.pointerNormX * 0.35;
+    this.showcaseRig.root.rotation.y = THREE.MathUtils.damp(
+      this.showcaseRig.root.rotation.y,
+      targetYaw,
+      5,
+      dt,
+    );
+    this.showcaseRig.headPivot.rotation.y = THREE.MathUtils.damp(
+      this.showcaseRig.headPivot.rotation.y,
+      this.pointerNormX * 0.25,
+      7,
+      dt,
+    );
+    this.showcaseRig.headPivot.rotation.x = THREE.MathUtils.damp(
+      this.showcaseRig.headPivot.rotation.x,
+      this.pointerNormY * 0.14,
+      7,
+      dt,
+    );
+    if (this.showcaseRig.tailPivot) {
+      this.showcaseRig.tailPivot.rotation.y = Math.sin(this.simClock * 5.2) * 0.38;
+    }
+    this.camera.position.set(0, 1.65, 5.75);
+    this.camera.lookAt(0.25, 0.72, 0);
+  }
+
+  private stepArenaFrame(dt: number): void {
+    // Tick input buffers down smoothly
+    this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
+    this.punchBuffer = Math.max(0, this.punchBuffer - dt);
+    this.dropkickBuffer = Math.max(0, this.dropkickBuffer - dt);
+    this.grabBuffer = Math.max(0, this.grabBuffer - dt);
+    this.p2JumpBuffer = Math.max(0, this.p2JumpBuffer - dt);
+    this.p2PunchBuffer = Math.max(0, this.p2PunchBuffer - dt);
+    this.p2DropkickBuffer = Math.max(0, this.p2DropkickBuffer - dt);
+
+    if (this.hitBannerTimer > 0) {
+      this.hitBannerTimer -= dt;
+      if (this.hitBannerTimer <= 0) this.hitBanner = null;
+    }
+    this.trauma = Math.max(0, this.trauma - dt * 1.9);
+
+    const map = MAP_MAP[this.mapId];
+
+    // Arena ambience (always runs even for online guests!)
+    if (this.arena) {
+      for (const prop of this.arena.propellers) prop.rotation.z += dt * 18;
+      for (const c of this.arena.clouds) {
+        c.position.x -= dt * 1.4;
+        if (c.position.x < -46) c.position.x = 46;
+      }
+      if (this.arena.oceanTex) {
+        this.arena.oceanTex.offset.x += dt * 0.04;
+        this.arena.oceanTex.offset.y += dt * 0.025;
+      }
+      if (this.arena.cockpitDino) {
+        this.arena.cockpitDino.rotation.z = Math.sin(this.simClock * 2.5) * 0.1;
+      }
+      this.arena.tiltGroup.rotation.z = THREE.MathUtils.damp(
+        this.arena.tiltGroup.rotation.z,
+        this.arenaTiltZ,
+        3.5,
+        dt,
+      );
+    }
+
+    // Online guest mode: send input packets & smoothly interpolate host state!
+    if (this.mode === 'online' && !this.onlineIsHost) {
+      if (this.phase === 'gameover') {
+        this.stepPodiumAnimation(dt);
+        return;
+      }
+      this.guestInputAccum += dt;
+      if (this.guestInputAccum >= 0.04 && this.netClient && this.phase === 'playing') {
+        this.guestInputAccum = 0;
+        const myInput = this.readPlayerInput(1);
+        this.netClient.sendInput(myInput);
+      }
+      const alpha = Math.min(1, dt * 14);
+      for (const fe of this.fighters) {
+        const tgt = this.guestTargets.get(fe.state.playerSlot);
+        if (tgt) {
+          fe.state.x = THREE.MathUtils.lerp(fe.state.x, tgt.x, alpha);
+          fe.state.y = THREE.MathUtils.lerp(fe.state.y, tgt.y, alpha);
+          fe.state.z = THREE.MathUtils.lerp(fe.state.z, tgt.z, alpha);
+          let diff = tgt.yaw - fe.state.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          fe.state.yaw += diff * alpha;
+        }
+      }
+      const sr = computeShrinkRatio(this.roundElapsed);
+      if (this.arena && map.shape === 'circle') {
+        const sc = 1 - sr;
+        this.arena.shrinkPlatformGroup.scale.set(sc, 1, sc);
+        this.arena.hazardRingMesh.visible = sr > 0;
+        this.arena.hazardRingMesh.scale.set(map.radius * sc, map.radius * sc, 1);
+      }
+      this.animateAllRigs(dt);
+      this.updateDynamicCamera(dt);
+      this.justPressed.clear();
+      return;
+    }
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer -= dt;
+      this.updateDynamicCamera(dt);
+      return;
+    }
+
+    if (this.phase === 'countdown') {
+      this.countdownTimer -= dt;
+      const cur = Math.ceil(this.countdownTimer);
+      if (cur < this.lastCountdownInt && cur >= 0) {
+        this.lastCountdownInt = cur;
+        this.audio.playCountdown(cur === 0);
+      }
+      if (this.countdownTimer <= 0) {
+        this.phase = 'playing';
+        this.showBanner('GO!');
+        this.emitHud();
+      }
+      this.stepWorldWeapons(dt, map);
+      this.animateAllRigs(dt);
+      this.updateDynamicCamera(dt);
+      this.justPressed.clear();
+      this.broadcastOnlineState(dt);
+      return;
+    }
+
+    if (this.phase === 'round_end') {
+      this.roundEndTimer -= dt;
+      this.animateAllRigs(dt);
+      this.updateDynamicCamera(dt);
+      if (this.roundEndTimer <= 0) {
+        this.roundNumber += 1;
+        this.rebuildArena();
+        this.spawnFighters(false);
+        this.beginRoundCountdown();
+        this.emitHud();
+      }
+      this.broadcastOnlineState(dt);
+      return;
+    }
+
+    if (this.phase === 'gameover') {
+      this.stepPodiumAnimation(dt);
+      this.broadcastOnlineState(dt);
+      return;
+    }
+
+    this.roundElapsed += dt;
+    const shrinkRatio = computeShrinkRatio(this.roundElapsed);
+    const suddenDeath = shrinkRatio > 0;
+    if (suddenDeath && !this.suddenDeathAnnounced) {
+      this.suddenDeathAnnounced = true;
+      this.showBanner('SUDDEN DEATH!');
+      this.trauma = Math.min(1, this.trauma + 0.45);
+    }
+
+    if (this.arena) {
+      const scale = 1 - shrinkRatio;
+      this.arena.hazardRingMesh.visible = suddenDeath;
+      if (map.shape === 'circle') {
+        const effR = map.radius * scale;
+        this.arena.hazardRingMesh.scale.set(effR, effR, 1);
+        this.arena.shrinkPlatformGroup.scale.set(scale, 1, scale);
+        if (this.arena.edgeTrimMat) {
+          if (suddenDeath) {
+            const flash = 0.5 + 0.5 * Math.sin(this.simClock * 16);
+            this.arena.edgeTrimMat.color.setHex(0xff2a20);
+            this.arena.edgeTrimMat.emissive.setHex(0xff2a20);
+            this.arena.edgeTrimMat.emissiveIntensity = flash * 1.1;
+            this.arena.shrinkPlatformGroup.position.x = Math.sin(this.simClock * 40) * 0.08;
+          } else {
+            this.arena.edgeTrimMat.color.setHex(0xff5f3b);
+            this.arena.edgeTrimMat.emissive.setHex(0x000000);
+            this.arena.edgeTrimMat.emissiveIntensity = 0;
+            this.arena.shrinkPlatformGroup.position.x = 0;
+          }
+        }
+      } else {
+        this.arena.hazardRingMesh.scale.set(map.halfWidth * scale, map.halfDepth * scale, 1);
+      }
+    }
+
+    this.stepArenaHazard(dt);
+
+    // Periodic parachute drops of Frying Pans, Bombs, 1000T Hammers & Lollipops!
+    this.weaponSpawnTimer -= dt;
+    if (this.weaponSpawnTimer <= 0 && this.weapons.length < 5) {
+      this.weaponSpawnTimer = 6.2;
+      const roll = Math.random();
+      const wid: WeaponId = roll < 0.42 ? 'pan' : roll < 0.78 ? 'bomb' : WEAPONS[Math.floor(Math.random() * WEAPONS.length)].id;
+      const angle = Math.random() * Math.PI * 2;
+      const maxR = (map.shape === 'circle' ? map.radius : Math.min(map.halfWidth, map.halfDepth)) * (1 - shrinkRatio) * 0.65;
+      const dist = Math.random() * maxR;
+      this.spawnWeapon(wid, Math.cos(angle) * dist, 10.5, Math.sin(angle) * dist, true);
+    }
+
+    // Gather ticking bombs so smart AI bots run away from them!
+    const tickingBombs = this.weapons
+      .filter((w) => w.weaponId === 'bomb' && w.fuseTimer > 0 && !w.fallingWithChute)
+      .map((w) => ({ x: w.x, z: w.z }));
+
+    const emptyInput: FighterInput = { moveX: 0, moveZ: 0, jump: false, punch: false, dropkick: false, grab: false, sprint: false };
+
+    for (const fe of this.fighters) {
+      if (!fe.state.alive) continue;
+      let input: FighterInput;
+      if (this.mode === 'online') {
+        if (fe.state.playerSlot === this.onlineLocalSlot) {
+          input = this.readPlayerInput(1);
+        } else if (this.onlineSlotIsHuman.get(fe.state.playerSlot)) {
+          input = this.remoteInputs.get(fe.state.playerSlot) ?? emptyInput;
+        } else {
+          const res = computeBotInput(fe.state, this.fighters.map((f) => f.state), map, shrinkRatio, tickingBombs);
+          input = res.input;
+          fe.state.aiState = res.nextState;
+          fe.state.aiTargetId = res.nextTargetId;
+        }
+      } else if (fe.state.isPlayer) {
+        input = this.readPlayerInput(fe.state.playerSlot as 1 | 2);
+      } else {
+        const res = computeBotInput(
+          fe.state,
+          this.fighters.map((f) => f.state),
+          map,
+          shrinkRatio,
+          tickingBombs,
+        );
+        input = res.input;
+        fe.state.aiState = res.nextState;
+        fe.state.aiTargetId = res.nextTargetId;
+      }
+      this.stepFighterPhysics(fe, input, map, shrinkRatio, dt);
+    }
+
+    this.stepArenaProps(dt, map, shrinkRatio);
+    this.resolveFighterCollisions();
+    this.stepWorldWeapons(dt, map);
+    this.animateAllRigs(dt);
+    this.updateDynamicCamera(dt);
+    this.justPressed.clear();
+    this.broadcastOnlineState(dt);
+
+    const timeRemaining = Math.max(0, PHYSICS_CONFIG.roundDuration - this.roundElapsed);
+    const outcome = evaluateRoundOutcome(
+      this.fighters.map((f) => ({
+        id: f.state.id,
+        alive: f.state.alive,
+        hp: f.state.hp,
+        roundsWon: f.state.roundsWon,
+        kosDealt: f.state.kosDealt,
+        isPlayer: f.state.isPlayer,
+      })),
+      this.roundNumber,
+      PHYSICS_CONFIG.totalRounds,
+      timeRemaining,
+    );
+
+    if (outcome.finished) {
+      const winner = this.fighters.find((f) => f.state.id === outcome.winnerId);
+      if (winner) {
+        winner.state.roundsWon += 1;
+        this.roundWinnerName = winner.state.name;
+        this.roundWinnerCharacter = winner.state.characterId;
+      }
+      this.audio.playVictory();
+      this.emitSfx('victory');
+      if (outcome.matchFinished) {
+        const top = rankMatchStandings(this.fighters.map((f) => f.state))[0];
+        this.matchWinnerName = top?.name ?? winner?.state.name ?? 'Champion';
+        this.matchWinnerCharacter = top?.characterId ?? winner?.state.characterId ?? 'corgi';
+        this.phase = 'gameover';
+        this.enterPodiumShowcase();
+        this.setBodyState('gameover');
+      } else {
+        this.phase = 'round_end';
+        this.roundEndTimer = 2.6;
+      }
+      this.emitHud();
+      this.broadcastOnlineState(0.1);
+    }
+  }
+
+  private broadcastOnlineState(dt: number): void {
+    if (this.mode !== 'online' || !this.onlineIsHost || !this.netClient) return;
+    this.netSyncAccum += dt;
+    if (this.netSyncAccum < 0.055) return;
+    this.netSyncAccum = 0;
+    this.netClient.sendStateSync({
+      phase: this.phase,
+      mapId: this.mapId,
+      roundNumber: this.roundNumber,
+      countdownTimer: this.countdownTimer,
+      roundElapsed: this.roundElapsed,
+      shrinkRatio: computeShrinkRatio(this.roundElapsed),
+      hazardActive: this.hazardActive,
+      hazardWarning: this.hazardWarning,
+      hitBanner: this.hitBanner,
+      roundWinnerName: this.roundWinnerName,
+      roundWinnerCharacter: this.roundWinnerCharacter,
+      matchWinnerName: this.matchWinnerName,
+      matchWinnerCharacter: this.matchWinnerCharacter,
+      fighters: this.fighters.map((f) => ({
+        id: f.state.id,
+        name: f.state.name,
+        characterId: f.state.characterId,
+        isPlayer: f.state.isPlayer,
+        playerSlot: f.state.playerSlot,
+        ringColor: f.state.ringColor,
+        x: Math.round(f.state.x * 100) / 100,
+        y: Math.round(f.state.y * 100) / 100,
+        z: Math.round(f.state.z * 100) / 100,
+        vx: Math.round(f.state.vx * 10) / 10,
+        vy: Math.round(f.state.vy * 10) / 10,
+        vz: Math.round(f.state.vz * 10) / 10,
+        yaw: Math.round(f.state.yaw * 100) / 100,
+        grounded: f.state.grounded,
+        hp: Math.round(f.state.hp),
+        stamina: Math.round(f.state.stamina),
+        exhausted: f.state.exhausted,
+        koTimer: Math.round(f.state.koTimer * 100) / 100,
+        hitFlash: Math.round(f.state.hitFlash * 100) / 100,
+        alive: f.state.alive,
+        heldWeaponId: f.state.heldWeaponId,
+        grabbedFighterId: f.state.grabbedFighterId,
+        dropkickTimer: Math.round(f.state.dropkickTimer * 100) / 100,
+        punchAnim: Math.round(f.state.punchAnim * 100) / 100,
+        grabAnim: Math.round(f.state.grabAnim * 100) / 100,
+        wobblePhase: Math.round(f.state.wobblePhase * 100) / 100,
+        wobbleAmp: Math.round(f.state.wobbleAmp * 100) / 100,
+        roundsWon: f.state.roundsWon,
+        kosDealt: f.state.kosDealt,
+      })),
+      weapons: this.weapons.map((w) => ({
+        id: w.id,
+        weaponId: w.weaponId,
+        x: Math.round(w.x * 100) / 100,
+        y: Math.round(w.y * 100) / 100,
+        z: Math.round(w.z * 100) / 100,
+        rotY: Math.round(w.rotY * 100) / 100,
+        fuseTimer: Math.round(w.fuseTimer * 100) / 100,
+        fallingWithChute: w.fallingWithChute,
+      })),
+    });
+  }
+
+  private stepArenaProps(dt: number, map: (typeof MAP_MAP)[MapId], shrinkRatio: number): void {
+    if (!this.arena) return;
+
+    // Bouncy bumpers spring animals back with boing!
+    for (const b of this.arena.bumpers) {
+      b.pulse = Math.max(0, b.pulse - dt * 5);
+      const s = 1 + b.pulse * 0.35;
+      b.mesh.scale.set(s, 1 - b.pulse * 0.15, s);
+
+      for (const fe of this.fighters) {
+        if (!fe.state.alive) continue;
+        const dx = fe.state.x - b.x;
+        const dz = fe.state.z - b.z;
+        const dist = Math.hypot(dx, dz);
+        const minD = b.radius + PHYSICS_CONFIG.playerRadius;
+        if (dist > 0 && dist < minD && fe.state.y < 1.5) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          fe.state.x = b.x + nx * minD;
+          fe.state.z = b.z + nz * minD;
+          fe.state.vx = nx * 13.5;
+          fe.state.vz = nz * 13.5;
+          fe.state.vy = 5.4;
+          fe.state.grounded = false;
+          fe.state.wobbleAmp = 0.85;
+          b.pulse = 1.0;
+          this.audio.playBumperBoing();
+          this.spawnParticles(b.x + nx * 0.8, 0.7, b.z + nz * 0.8, 7, 0xffe454, 4.5, 0.4, 0.9);
+        }
+      }
+    }
+
+    // Movable / destructible wooden crates!
+    for (const c of this.arena.crates) {
+      if (!c.alive) continue;
+      c.vx *= Math.max(0, 1 - 4.5 * dt);
+      c.vz *= Math.max(0, 1 - 4.5 * dt);
+      c.x += c.vx * dt;
+      c.z += c.vz * dt;
+      c.mesh.position.set(c.x, c.y, c.z);
+
+      for (const fe of this.fighters) {
+        if (!fe.state.alive) continue;
+        const dx = c.x - fe.state.x;
+        const dz = c.z - fe.state.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0 && dist < 1.15 && fe.state.y < 1.4) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          c.vx += nx * 4.5 + fe.state.vx * 0.5;
+          c.vz += nz * 4.5 + fe.state.vz * 0.5;
+          if (fe.state.dropkickTimer > 0 || fe.state.punchAnim > 0.3) {
+            c.hp -= 1;
+            this.spawnParticles(c.x, c.y + 0.3, c.z, 8, 0xc98a4b, 5.2, 0.5, 0.9);
+            this.audio.playHit(null, false);
+            if (c.hp <= 0) {
+              c.alive = false;
+              c.mesh.visible = false;
+              this.spawnParticles(c.x, c.y + 0.4, c.z, 16, 0xd79a5a, 7.0, 0.65, 1.2);
+            }
+          }
+        }
+      }
+
+      if (!isPointOnArena(c.x, c.z, map, shrinkRatio)) {
+        c.alive = false;
+        c.mesh.visible = false;
+      }
+    }
+  }
+
+  private stepArenaHazard(dt: number): void {
+    if (!this.arena || this.mapId === 'toy_ring') return;
+    this.hazardTimer -= dt;
+    if (!this.hazardActive && this.hazardTimer <= 0) {
+      this.hazardActive = true;
+      this.hazardActiveTimer = 4.2;
+      this.hazardTimer = 11.5;
+      if (this.mapId === 'broken_arrow') {
+        const dir = Math.random() < 0.5 ? -1 : 1;
+        this.arenaTiltZ = dir * 0.085;
+        this.arenaWindX = -dir * 4.2;
+        this.hazardWarning = dir > 0 ? 'GUST LEFT' : 'GUST RIGHT';
+        this.showBanner(this.hazardWarning);
+      } else {
+        this.hazardWarning = 'MISSILE STEAM';
+        this.showBanner('MISSILE BLAST!');
+        if (this.arena.missileSteamRing) this.arena.missileSteamRing.visible = true;
+        this.spawnParticles(-0.6, 0.5, -0.6, 18, 0xeafaff, 6.2, 0.7, 1.8);
+        this.audio.playExplosion();
+        this.trauma = Math.min(1, this.trauma + 0.55);
+      }
+    }
+
+    if (this.hazardActive) {
+      this.hazardActiveTimer -= dt;
+      if (this.mapId === 'typhoon' && this.arena.missileGroup) {
+        this.arena.missileGroup.position.y = THREE.MathUtils.damp(
+          this.arena.missileGroup.position.y,
+          1.6,
+          4.5,
+          dt,
+        );
+      }
+      if (this.hazardActiveTimer <= 0) {
+        this.hazardActive = false;
+        this.hazardWarning = '';
+        this.arenaTiltZ = 0;
+        this.arenaWindX = 0;
+        if (this.arena.missileSteamRing) this.arena.missileSteamRing.visible = false;
+      }
+    } else if (this.mapId === 'typhoon' && this.arena.missileGroup) {
+      this.arena.missileGroup.position.y = THREE.MathUtils.damp(
+        this.arena.missileGroup.position.y,
+        -4.6,
+        3.0,
+        dt,
+      );
+    }
+  }
+
+  private stepFighterPhysics(
+    fe: FighterEntity,
+    input: FighterInput,
+    map: (typeof MAP_MAP)[MapId],
+    shrinkRatio: number,
+    dt: number,
+  ): void {
+    const s = fe.state;
+    const spec = CHARACTER_MAP[s.characterId];
+    const iceCenterX = this.arena?.iceZone.position.x ?? 0;
+    const iceCenterZ = this.arena?.iceZone.position.z ?? 0;
+    const onIce =
+      s.grounded &&
+      Math.hypot(s.x - iceCenterX, s.z - iceCenterZ) < (this.arena?.iceRadius ?? 2.6);
+
+    if (s.attackCooldown > 0) s.attackCooldown = Math.max(0, s.attackCooldown - dt);
+    if (s.dropkickTimer > 0) s.dropkickTimer = Math.max(0, s.dropkickTimer - dt);
+    if (s.punchAnim > 0) s.punchAnim = Math.max(0, s.punchAnim - dt * 4.5);
+    if (s.grabAnim > 0) s.grabAnim = Math.max(0, s.grabAnim - dt * 5.0);
+    if (s.hitFlash > 0) s.hitFlash = Math.max(0, s.hitFlash - dt * 5);
+
+    if (s.koTimer > 0) {
+      s.koTimer = Math.max(0, s.koTimer - dt);
+      if (s.koTimer === 0) {
+        s.hp = Math.max(46, s.hp);
+        s.wobbleAmp = 0.65;
+      }
+    }
+
+    s.balanceStrength = computeBalanceStrength(s.koTimer, s.dropkickTimer, onIce, s.wobbleAmp);
+    s.wobbleAmp = Math.max(0, s.wobbleAmp - dt * 0.7);
+
+    let drain = 0;
+    if (input.sprint && Math.hypot(input.moveX, input.moveZ) > 0.2) drain += 20;
+    if (s.grabbedFighterId !== null) drain += 22;
+    const stamRes = stepStamina(s.stamina, s.maxStamina, s.exhausted, drain, dt);
+    s.stamina = stamRes.stamina;
+    s.exhausted = stamRes.exhausted;
+    if (stamRes.forcedRelease && s.grabbedFighterId !== null) {
+      s.grabbedFighterId = null;
+    }
+
+    const canAct = s.koTimer <= 0;
+    const moveMag = Math.hypot(input.moveX, input.moveZ);
+    const speedFactor = input.sprint && !s.exhausted ? PHYSICS_CONFIG.sprintMultiplier : 1.0;
+    const maxSpeed = PHYSICS_CONFIG.moveSpeed * spec.speed * speedFactor;
+
+    if (canAct && s.dropkickTimer <= 0) {
+      const accel = onIce ? 6.8 : 26.0;
+      s.vx += (input.moveX * maxSpeed - s.vx) * Math.min(1, accel * dt);
+      s.vz += (input.moveZ * maxSpeed - s.vz) * Math.min(1, accel * dt);
+
+      if (moveMag > 0.14) {
+        const targetYaw = Math.atan2(input.moveX, input.moveZ);
+        let diff = targetYaw - s.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        s.yaw += diff * Math.min(1, dt * 10);
+
+        fe.dustTimer -= dt;
+        if (s.grounded && fe.dustTimer <= 0) {
+          fe.dustTimer = 0.2;
+          this.spawnParticles(s.x, 0.08, s.z, 2, onIce ? 0xe0f8ff : 0xfff5e0, 1.3, 0.35, 0.65);
+        }
+      }
+
+      if (input.jump && s.grounded) {
+        s.vy = PHYSICS_CONFIG.jumpVelocity;
+        s.grounded = false;
+        fe.squashX = 0.84;
+        fe.squashY = 1.22;
+        this.audio.playJump();
+        this.emitSfx('jump');
+        this.spawnParticles(s.x, s.y + 0.1, s.z, 5, 0xffffff, 2.2, 0.35, 0.75);
+        if (s.playerSlot === 1) this.jumpBuffer = 0;
+        if (s.playerSlot === 2 && this.mode === '2p') this.p2JumpBuffer = 0;
+      }
+
+      if (input.dropkick && s.attackCooldown <= 0 && !s.exhausted) {
+        s.dropkickTimer = 0.48;
+        s.attackCooldown = 0.8;
+        s.stamina = Math.max(0, s.stamina - 22);
+        s.vx = Math.sin(s.yaw) * PHYSICS_CONFIG.dropkickSpeed;
+        s.vz = Math.cos(s.yaw) * PHYSICS_CONFIG.dropkickSpeed;
+        s.vy = Math.max(s.vy, PHYSICS_CONFIG.dropkickLift);
+        s.grounded = false;
+        this.audio.playJump();
+        this.emitSfx('jump');
+        this.spawnParticles(s.x, s.y + 0.3, s.z, 7, 0xfff5d4, 3.0, 0.4, 0.9);
+        if (s.playerSlot === 1) this.dropkickBuffer = 0;
+        if (s.playerSlot === 2 && this.mode === '2p') this.p2DropkickBuffer = 0;
+      } else if (input.punch && s.attackCooldown <= 0) {
+        this.performAttack(fe);
+        if (s.playerSlot === 1) this.punchBuffer = 0;
+        if (s.playerSlot === 2 && this.mode === '2p') this.p2PunchBuffer = 0;
+      }
+
+      if (input.grab) {
+        s.grabAnim = 1.0;
+        this.tryGrabOrThrow(fe);
+        if (s.playerSlot === 1) this.grabBuffer = 0;
+      } else if (s.grabbedFighterId !== null) {
+        const victim = this.fighters.find((f) => f.state.id === s.grabbedFighterId);
+        if (victim && victim.state.alive) {
+          victim.state.vx = Math.sin(s.yaw) * 9.8;
+          victim.state.vy = 5.4;
+          victim.state.vz = Math.cos(s.yaw) * 9.8;
+          victim.state.y = Math.max(0, victim.state.y);
+          victim.state.wobbleAmp = 0.85;
+        }
+        s.grabbedFighterId = null;
+      }
+    } else if (s.koTimer > 0) {
+      const drag = s.grounded ? (onIce ? 0.5 : 4.2) : 0.4;
+      s.vx *= Math.max(0, 1 - drag * dt);
+      s.vz *= Math.max(0, 1 - drag * dt);
+      // Drop any grabbed victim cleanly when knocked out!
+      if (s.grabbedFighterId !== null) {
+        s.grabbedFighterId = null;
+      }
+    }
+
+    if (this.mapId === 'broken_arrow' && this.hazardActive) {
+      s.vx += this.arenaWindX * dt;
+    }
+
+    // Sanity guards against NaN or runaway velocities
+    if (!Number.isFinite(s.vx)) s.vx = 0;
+    if (!Number.isFinite(s.vy)) s.vy = 0;
+    if (!Number.isFinite(s.vz)) s.vz = 0;
+    s.vx = Math.max(-22, Math.min(22, s.vx));
+    s.vz = Math.max(-22, Math.min(22, s.vz));
+
+    if (s.grabbedFighterId !== null) {
+      const victim = this.fighters.find((f) => f.state.id === s.grabbedFighterId);
+      if (victim && victim.state.alive) {
+        victim.state.x = s.x + Math.sin(s.yaw) * 1.15;
+        victim.state.y = Math.max(0, s.y + 0.65);
+        victim.state.z = s.z + Math.cos(s.yaw) * 1.15;
+        victim.state.vx = s.vx;
+        victim.state.vy = s.vy;
+        victim.state.vz = s.vz;
+      } else {
+        s.grabbedFighterId = null;
+      }
+    }
+
+    const prevY = s.y;
+    s.vy = Math.max(-24, s.vy + PHYSICS_CONFIG.gravity * dt);
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.z += s.vz * dt;
+
+    if (!Number.isFinite(s.x) || !Number.isFinite(s.y) || !Number.isFinite(s.z)) {
+      s.x = 0;
+      s.y = 0.5;
+      s.z = 0;
+      s.vx = 0;
+      s.vy = 0;
+      s.vz = 0;
+    }
+
+    const onDeck = isPointOnArena(s.x, s.z, map, shrinkRatio);
+    // Anti-tunneling floor clamp using previous frame Y
+    if (onDeck && prevY >= -0.4 && s.y <= 0 && s.vy <= 0) {
+      if (!fe.wasGrounded) {
+        fe.squashX = 1.24;
+        fe.squashY = 0.78;
+        this.spawnParticles(s.x, 0.08, s.z, 4, 0xffffff, 2.0, 0.3, 0.65);
+      }
+      s.y = 0;
+      s.vy = 0;
+      s.grounded = true;
+    } else if (!onDeck && s.y <= 0) {
+      s.grounded = false;
+    }
+    fe.wasGrounded = s.grounded;
+
+    const horizSpeed = Math.hypot(s.vx, s.vz);
+    if (s.grounded && horizSpeed > 0.4) {
+      s.wobblePhase += horizSpeed * dt * 2.2;
+    }
+
+    if (isEliminatedByBounds(s.y, map)) {
+      s.alive = false;
+      s.grabbedFighterId = null;
+      // Release if anyone else was grabbing this eliminated fighter!
+      for (const other of this.fighters) {
+        if (other.state.grabbedFighterId === s.id) other.state.grabbedFighterId = null;
+      }
+      this.spawnParticles(s.x, map.killY + 1.4, s.z, 14, 0xdcf8ff, 6.2, 0.65, 1.3);
+      this.showBanner(`${s.name} SPLASH!`);
+      this.audio.playKO();
+      this.emitSfx('ko');
+      this.emitHud();
+    }
+  }
+
+  private performAttack(attacker: FighterEntity): void {
+    const s = attacker.state;
+    const weapon = s.heldWeaponId ? WEAPON_MAP[s.heldWeaponId] : null;
+    s.punchAnim = 1.0;
+    s.attackCooldown = 0.35;
+    if (weapon) {
+      s.stamina = Math.max(0, s.stamina - weapon.staminaCost * 0.4);
+    }
+
+    const fwdX = Math.sin(s.yaw);
+    const fwdZ = Math.cos(s.yaw);
+    s.vx += fwdX * 3.8;
+    s.vz += fwdZ * 3.8;
+
+    const reach = weapon ? weapon.reach : PHYSICS_CONFIG.punchReach;
+    for (const target of this.fighters) {
+      if (target.state.id === s.id || !target.state.alive) continue;
+      const dist = Math.hypot(target.state.x - s.x, target.state.z - s.z);
+      if (dist <= reach) {
+        const relSpeed = 10.6 + Math.hypot(s.vx, s.vz) * 0.45;
+        this.applyHit(attacker, target, relSpeed, s.heldWeaponId, false);
+        if (weapon) {
+          attacker.heldWeaponDurability -= 1;
+          if (attacker.heldWeaponDurability <= 0) this.clearHeldWeapon(attacker);
+        }
+        break;
+      }
+    }
+  }
+
+  private clearHeldWeapon(fe: FighterEntity): void {
+    if (fe.heldMesh) {
+      fe.rig.weaponSocket.remove(fe.heldMesh);
+      fe.heldMesh = null;
+    }
+    fe.state.heldWeaponId = null;
+    fe.heldWeaponDurability = 0;
+  }
+
+  private tryGrabOrThrow(fe: FighterEntity): void {
+    const s = fe.state;
+    if (s.heldWeaponId === 'bomb') {
+      this.clearHeldWeapon(fe);
+      const fwdX = Math.sin(s.yaw);
+      const fwdZ = Math.cos(s.yaw);
+      this.spawnWeapon('bomb', s.x + fwdX * 1.1, s.y + 0.9, s.z + fwdZ * 1.1, false);
+      const bomb = this.weapons[this.weapons.length - 1];
+      bomb.ownerId = s.id;
+      bomb.vx = fwdX * 14.0;
+      bomb.vy = 5.5;
+      bomb.vz = fwdZ * 14.0;
+      bomb.fuseTimer = 2.6;
+      bomb.lastBeepSec = 3;
+      this.audio.playPickup();
+      return;
+    }
+
+    if (!s.heldWeaponId && s.grabbedFighterId === null) {
+      let bestIdx = -1;
+      let bestDist = 2.1;
+      for (let i = 0; i < this.weapons.length; i++) {
+        const w = this.weapons[i];
+        if (w.fallingWithChute) continue;
+        const d = Math.hypot(w.x - s.x, w.z - s.z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        const w = this.weapons.splice(bestIdx, 1)[0];
+        this.scene.remove(w.mesh);
+        if (w.dropShadow) this.scene.remove(w.dropShadow);
+        s.heldWeaponId = w.weaponId;
+        fe.heldWeaponDurability = w.durability;
+        fe.heldMesh = buildWeaponMesh(w.weaponId, this.weaponTextures);
+        fe.rig.weaponSocket.add(fe.heldMesh);
+        this.audio.playPickup();
+        return;
+      }
+    }
+
+    if (s.grabbedFighterId === null) {
+      for (const other of this.fighters) {
+        if (other.state.id === s.id || !other.state.alive) continue;
+        // Skip targets already held by someone else
+        if (this.fighters.some((f) => f.state.grabbedFighterId === other.state.id)) continue;
+        const d = Math.hypot(other.state.x - s.x, other.state.z - s.z);
+        if (d < PHYSICS_CONFIG.grabReach) {
+          s.grabbedFighterId = other.state.id;
+          this.audio.playPickup();
+          this.emitSfx('pickup');
+          return;
+        }
+      }
+    }
+  }
+
+  private applyHit(
+    attacker: FighterEntity | null,
+    victim: FighterEntity,
+    relSpeed: number,
+    weaponId: WeaponId | null,
+    isHeavy: boolean,
+  ): void {
+    const out = calculateVelocityDamage(relSpeed, weaponId, victim.state.hp, isHeavy);
+    if (out.damage <= 0) return;
+
+    victim.state.hp = Math.max(0, victim.state.hp - out.damage);
+    victim.state.hitFlash = 1.0;
+    victim.state.wobbleAmp = 1.0;
+
+    const dx = attacker ? victim.state.x - attacker.state.x : victim.state.vx;
+    const dz = attacker ? victim.state.z - attacker.state.z : victim.state.vz;
+    const len = Math.hypot(dx, dz) || 1;
+    const weaponSpec = weaponId ? WEAPON_MAP[weaponId] : null;
+    const kb = weaponSpec
+      ? weaponSpec.knockback
+      : isHeavy
+      ? PHYSICS_CONFIG.heavyKnockback
+      : PHYSICS_CONFIG.punchKnockback;
+
+    victim.state.vx = (dx / len) * kb;
+    victim.state.vy = Math.max(victim.state.vy, isHeavy || out.koTriggered ? 5.8 : 3.6);
+    victim.state.vz = (dz / len) * kb;
+    victim.state.grounded = false;
+
+    if (out.koTriggered) {
+      victim.state.koTimer = Math.max(victim.state.koTimer, PHYSICS_CONFIG.koDurationSec);
+      victim.state.grabbedFighterId = null;
+      this.clearHeldWeapon(victim);
+      if (attacker) attacker.state.kosDealt += 1;
+      this.hitstopTimer = PHYSICS_CONFIG.hitstopHeavySec;
+      this.trauma = Math.min(1, this.trauma + 0.55);
+      this.audio.playKO();
+      this.emitSfx('ko');
+      this.showBanner(`KO! ${victim.state.name}`);
+      this.spawnParticles(victim.state.x, victim.state.y + 1.1, victim.state.z, 18, 0xffe454, 6.8, 0.72, 1.3);
+    } else {
+      this.audio.playHit(weaponId, out.isHeavyHit);
+      this.emitSfx(weaponId === 'pan' ? 'hit_pan' : 'hit');
+      this.trauma = Math.min(1, this.trauma + (out.isHeavyHit ? 0.28 : 0.12));
+      this.spawnParticles(victim.state.x, victim.state.y + 0.9, victim.state.z, 9, 0xffffff, 4.4, 0.42, 0.9);
+    }
+  }
+
+  private resolveFighterCollisions(): void {
+    const minDist = PHYSICS_CONFIG.playerRadius * 2;
+    for (let i = 0; i < this.fighters.length; i++) {
+      for (let j = i + 1; j < this.fighters.length; j++) {
+        const a = this.fighters[i];
+        const b = this.fighters[j];
+        if (!a.state.alive || !b.state.alive) continue;
+        if (a.state.grabbedFighterId === b.state.id || b.state.grabbedFighterId === a.state.id) continue;
+
+        let dx = b.state.x - a.state.x;
+        let dz = b.state.z - a.state.z;
+        let dist = Math.hypot(dx, dz);
+        if (dist < 0.0001) {
+          dx = 0.05;
+          dz = 0;
+          dist = 0.05;
+        }
+        if (dist < minDist) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const overlap = (minDist - dist) * 0.5;
+          a.state.x -= nx * overlap;
+          a.state.z -= nz * overlap;
+          b.state.x += nx * overlap;
+          b.state.z += nz * overlap;
+
+          if (a.state.dropkickTimer > 0 && b.state.attackCooldown <= 0.3) {
+            this.applyHit(a, b, 13.5, null, true);
+            a.state.dropkickTimer = 0;
+          } else if (b.state.dropkickTimer > 0 && a.state.attackCooldown <= 0.3) {
+            this.applyHit(b, a, 13.5, null, true);
+            b.state.dropkickTimer = 0;
+          }
+        }
+      }
+    }
+  }
+
+  private stepWorldWeapons(dt: number, map: (typeof MAP_MAP)[MapId]): void {
+    const shrinkRatio = computeShrinkRatio(this.roundElapsed);
+    for (let i = this.weapons.length - 1; i >= 0; i--) {
+      const w = this.weapons[i];
+      if (w.fallingWithChute) {
+        w.vy = -2.8;
+        w.rotY += dt * 1.4;
+        if (w.dropShadow) {
+          const s = THREE.MathUtils.clamp(1.3 - w.y * 0.08, 0.5, 1.3);
+          w.dropShadow.scale.set(s, s, 1);
+          w.dropShadow.position.set(w.x, 0.04, w.z);
+        }
+      } else {
+        w.vy += PHYSICS_CONFIG.gravity * dt;
+        w.vx *= Math.max(0, 1 - 2.4 * dt);
+        w.vz *= Math.max(0, 1 - 2.4 * dt);
+        w.rotY += dt * 0.8;
+      }
+
+      w.x += w.vx * dt;
+      w.y += w.vy * dt;
+      w.z += w.vz * dt;
+
+      if (isPointOnArena(w.x, w.z, map, shrinkRatio) && w.y <= 0.25 && w.y > -1.0) {
+        w.y = 0.25;
+        w.vy = Math.abs(w.vy) > 3.5 && !w.fallingWithChute ? -w.vy * 0.35 : 0;
+        if (w.fallingWithChute) {
+          w.fallingWithChute = false;
+          if (w.parachute) {
+            w.mesh.remove(w.parachute);
+            w.parachute = null;
+          }
+          if (w.dropShadow) {
+            this.scene.remove(w.dropShadow);
+            w.dropShadow = null;
+          }
+          this.spawnParticles(w.x, 0.2, w.z, 6, 0xffffff, 2.5, 0.35, 0.8);
+        }
+      }
+
+      // Blinking red fuse Bomb with ticking audio!
+      if (w.weaponId === 'bomb' && w.fuseTimer > 0 && !w.fallingWithChute) {
+        w.fuseTimer -= dt;
+        const ceilSec = Math.ceil(w.fuseTimer * (w.fuseTimer < 1.5 ? 2 : 1));
+        if (ceilSec < w.lastBeepSec && w.fuseTimer > 0) {
+          w.lastBeepSec = ceilSec;
+          this.audio.playBombTick(w.fuseTimer < 1.5);
+        }
+        const body = w.mesh.getObjectByName('bomb_body') as THREE.Mesh | undefined;
+        if (body) {
+          const flashRed = Math.sin(this.simClock * (w.fuseTimer < 1.5 ? 28 : 14)) > 0;
+          const mat = body.material as THREE.MeshStandardMaterial;
+          mat.emissive.setHex(flashRed ? 0xff281c : 0x000000);
+          mat.emissiveIntensity = flashRed ? 1.15 : 0;
+        }
+        const spark = w.mesh.getObjectByName('bomb_spark');
+        if (spark) {
+          const pulse = 1 + Math.sin(this.simClock * 26) * 0.65;
+          spark.scale.set(pulse, pulse, pulse);
+        }
+        if (w.fuseTimer <= 0) {
+          this.detonateBomb(w);
+          this.scene.remove(w.mesh);
+          if (w.dropShadow) this.scene.remove(w.dropShadow);
+          this.weapons.splice(i, 1);
+          continue;
+        }
+      }
+
+      w.mesh.position.set(w.x, w.y, w.z);
+      w.mesh.rotation.y = w.rotY;
+
+      if (w.y < map.killY - 2) {
+        this.scene.remove(w.mesh);
+        if (w.dropShadow) this.scene.remove(w.dropShadow);
+        this.weapons.splice(i, 1);
+      }
+    }
+  }
+
+  private detonateBomb(w: WorldWeapon): void {
+    this.audio.playExplosion();
+    this.trauma = Math.min(1, this.trauma + 0.9);
+    this.hitstopTimer = PHYSICS_CONFIG.hitstopHeavySec;
+    this.spawnParticles(w.x, w.y + 0.5, w.z, 28, 0xff7b24, 11.0, 0.72, 1.9);
+    this.spawnParticles(w.x, w.y + 0.6, w.z, 16, 0xffe454, 7.6, 0.5, 1.35);
+    this.showBanner('BOOM!');
+
+    for (const f of this.fighters) {
+      if (!f.state.alive) continue;
+      const imp = computeExplosionImpulse(w.x, w.y, w.z, f.state.x, f.state.y, f.state.z, 5.2, 23.0);
+      if (imp.falloff > 0) {
+        f.state.vx += imp.ix;
+        f.state.vy += imp.iy;
+        f.state.vz += imp.iz;
+        f.state.grounded = false;
+        this.applyHit(null, f, 18.0 * imp.falloff + 6, 'bomb', true);
+      }
+    }
+  }
+
+  private animateAllRigs(dt: number): void {
+    for (const fe of this.fighters) {
+      const s = fe.state;
+      fe.rig.root.visible = s.alive;
+      if (!s.alive) continue;
+
+      fe.squashX = THREE.MathUtils.damp(fe.squashX, 1, 12, dt);
+      fe.squashY = THREE.MathUtils.damp(fe.squashY, 1, 12, dt);
+      fe.rig.root.position.set(s.x, s.y, s.z);
+      fe.rig.root.rotation.y = s.yaw;
+      fe.rig.bodyPivot.scale.set(fe.squashX, fe.squashY, fe.squashX);
+
+      const horizSpeed = Math.hypot(s.vx, s.vz);
+      const targetFall = s.koTimer > 0 ? -Math.PI * 0.48 : s.dropkickTimer > 0 ? -Math.PI * 0.42 : 0;
+      fe.fallAngle = THREE.MathUtils.damp(fe.fallAngle, targetFall, s.koTimer > 0 ? 11 : 14, dt);
+
+      const leanForward = s.koTimer <= 0 && s.dropkickTimer <= 0 ? Math.min(0.32, horizSpeed * 0.036) : 0;
+      const wobbleRoll = s.koTimer <= 0 ? Math.sin(s.wobblePhase) * (0.14 + s.wobbleAmp * 0.25) : 0;
+      fe.bodyPitch = THREE.MathUtils.damp(fe.bodyPitch, leanForward + fe.fallAngle, 12, dt);
+      fe.bodyRoll = THREE.MathUtils.damp(fe.bodyRoll, wobbleRoll, 10, dt);
+
+      fe.rig.bodyPivot.rotation.x = fe.bodyPitch;
+      fe.rig.bodyPivot.rotation.z = fe.bodyRoll;
+      fe.rig.bodyPivot.position.y = s.koTimer > 0 ? 0.34 : 0.62 + Math.abs(Math.sin(s.wobblePhase)) * 0.08;
+
+      const legSwing = s.grounded ? Math.sin(s.wobblePhase) * Math.min(0.7, horizSpeed * 0.11) : 0.45;
+      fe.rig.leftLegPivot.rotation.x = s.dropkickTimer > 0 ? -1.15 : legSwing;
+      fe.rig.rightLegPivot.rotation.x = s.dropkickTimer > 0 ? -1.15 : -legSwing;
+
+      const punchSwing = -s.punchAnim * 1.65;
+      const grabRaise = s.grabbedFighterId !== null || s.grabAnim > 0.1 ? -1.3 : 0;
+      fe.rig.leftArmPivot.rotation.x = grabRaise || -legSwing * 0.85;
+      fe.rig.rightArmPivot.rotation.x = grabRaise || punchSwing || legSwing * 0.85;
+
+      if (fe.rig.tailPivot) {
+        fe.rig.tailPivot.rotation.y = Math.sin(this.simClock * 6 + s.id) * 0.38;
+      }
+
+      fe.rig.dizzyStars.visible = s.koTimer > 0;
+      if (s.koTimer > 0) fe.rig.dizzyStars.rotation.y += dt * 4.8;
+
+      fe.rig.contactShadow.position.y = Math.max(-0.5, -s.y + 0.025);
+      fe.rig.baseRing.position.y = Math.max(-0.5, -s.y + 0.034);
+      fe.rig.playerHalo.position.y = Math.max(-0.5, -s.y + 0.038);
+      fe.rig.contactShadow.visible = s.y > -0.2;
+      fe.rig.baseRing.visible = s.y > -0.2;
+      fe.rig.playerHalo.visible = s.y > -0.2 && (s.isLocalPlayer || s.isPlayer);
+      if (fe.rig.playerHalo.visible) {
+        const pulse = 1 + Math.sin(this.simClock * 5.2 + s.id) * 0.09;
+        fe.rig.playerHalo.scale.set(pulse, pulse, 1);
+      }
+
+      const emissiveVal = s.hitFlash > 0 ? s.hitFlash * 0.72 : 0;
+      for (const m of fe.rig.hitFlashMaterials) {
+        m.emissive.setRGB(emissiveVal, emissiveVal * 0.9, emissiveVal * 0.75);
+      }
+    }
+  }
+
+  private updateDynamicCamera(dt: number): void {
+    const alive = this.fighters.filter((f) => f.state.alive);
+    if (alive.length === 0) return;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const f of alive) {
+      minX = Math.min(minX, f.state.x);
+      maxX = Math.max(maxX, f.state.x);
+      minZ = Math.min(minZ, f.state.z);
+      maxZ = Math.max(maxZ, f.state.z);
+    }
+    const cx = (minX + maxX) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const span = Math.max(maxX - minX, (maxZ - minZ) * 1.25, 13.5);
+    const dist = THREE.MathUtils.clamp(16.5 + span * 0.65, 18.5, 36.0);
+
+    _camTarget.set(cx * 0.55, 0.85, cz * 0.45);
+    _camDesiredPos.set(cx * 0.55, dist * 0.58 + 3.0, cz * 0.4 + dist * 0.88);
+
+    const k = 1 - Math.exp(-5.0 * dt);
+    this.camera.position.lerp(_camDesiredPos, k);
+
+    const shake = this.trauma * this.trauma * 0.42;
+    if (shake > 0.002) {
+      this.camera.position.x += (Math.random() - 0.5) * shake;
+      this.camera.position.y += (Math.random() - 0.5) * shake;
+    }
+    this.camera.lookAt(_camTarget);
+  }
+
+  private stepParticles(dt: number): void {
+    let dirty = false;
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      dirty = true;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        _scratchMat.makeScale(0, 0, 0);
+        this.particleMesh.setMatrixAt(i, _scratchMat);
+        continue;
+      }
+      p.vy -= 14.0 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      const ratio = p.life / p.maxLife;
+      const s = p.scale * ratio;
+      _scratchScale.set(s, s, s);
+      _scratchVec.set(p.x, p.y, p.z);
+      _scratchMat.compose(_scratchVec, _scratchQuat, _scratchScale);
+      this.particleMesh.setMatrixAt(i, _scratchMat);
+      this.particleMesh.setColorAt(i, p.color);
+    }
+    if (dirty) {
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+      if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private emitHud(): void {
+    const p1 =
+      this.mode === 'online'
+        ? this.fighters.find((f) => f.state.playerSlot === this.onlineLocalSlot)
+        : this.fighters.find((f) => f.state.playerSlot === 1);
+    const p2 = this.mode === '2p' ? this.fighters.find((f) => f.state.playerSlot === 2) : undefined;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+
+    const projected: ProjectedFighterHUD[] = [];
+    if (this.phase !== 'title' && this.phase !== 'gameover') {
+      for (const f of this.fighters) {
+        if (!f.state.alive) continue;
+        _scratchVec.set(f.state.x, f.state.y + 2.35, f.state.z);
+        _scratchVec.project(this.camera);
+        const visible = _scratchVec.z >= -1 && _scratchVec.z <= 1;
+        let badgeLabel: string | null = null;
+        if (this.mode === 'online') {
+          badgeLabel = f.state.isLocalPlayer ? 'YOU' : f.state.isPlayer ? `P${f.state.playerSlot}` : null;
+        } else if (this.mode === '2p') {
+          badgeLabel = f.state.playerSlot === 1 ? 'P1' : f.state.playerSlot === 2 ? 'P2' : null;
+        } else if (f.state.isLocalPlayer) {
+          badgeLabel = 'YOU';
+        }
+        projected.push({
+          id: f.state.id,
+          name: f.state.name,
+          badgeLabel,
+          ringColor: f.state.ringColor,
+          screenX: (_scratchVec.x * 0.5 + 0.5) * w,
+          screenY: (-_scratchVec.y * 0.5 + 0.5) * h,
+          visible,
+          isPlayer: f.state.isPlayer,
+          isLocalPlayer: f.state.isLocalPlayer,
+          playerSlot: f.state.playerSlot,
+          alive: f.state.alive,
+          hpRatio: f.state.hp / f.state.maxHp,
+          staminaRatio: f.state.stamina / f.state.maxStamina,
+          isKO: f.state.koTimer > 0,
+          exhausted: f.state.exhausted,
+          heldWeapon: f.state.heldWeaponId,
+        });
+      }
+    }
+
+    const scoreboard = this.fighters.map((f) => ({
+      id: f.state.id,
+      name: f.state.name,
+      characterId: f.state.characterId,
+      ringColor: f.state.ringColor,
+      roundsWon: f.state.roundsWon,
+      kosDealt: f.state.kosDealt,
+      alive: f.state.alive,
+      isPlayer: f.state.isPlayer,
+      isLocalPlayer: f.state.isLocalPlayer,
+      playerSlot: f.state.playerSlot,
+    }));
+
+    const p1Weapon = p1?.state.heldWeaponId ?? null;
+    this.onHudUpdate({
+      phase: this.phase,
+      mode: this.mode,
+      mapId: this.mapId,
+      roundNumber: this.roundNumber,
+      totalRounds: PHYSICS_CONFIG.totalRounds,
+      countdownValue: Math.max(0, Math.ceil(this.countdownTimer)),
+      timeRemaining: Math.max(0, PHYSICS_CONFIG.roundDuration - this.roundElapsed),
+      suddenDeath: computeShrinkRatio(this.roundElapsed) > 0,
+      shrinkRatio: computeShrinkRatio(this.roundElapsed),
+      hazardActive: this.hazardActive,
+      hazardWarning: this.hazardWarning,
+      aliveCount: this.fighters.filter((f) => f.state.alive).length,
+      playerHp: p1 ? Math.round(p1.state.hp) : 100,
+      playerMaxHp: p1 ? p1.state.maxHp : 100,
+      playerStamina: p1 ? Math.round(p1.state.stamina) : 100,
+      playerExhausted: p1?.state.exhausted ?? false,
+      playerKO: (p1?.state.koTimer ?? 0) > 0,
+      playerWeapon: p1Weapon,
+      playerWeaponRole: p1Weapon ? WEAPON_MAP[p1Weapon].role : 'Fists · Punch / Grab',
+      playerGrabbing: p1?.state.grabbedFighterId !== null && p1?.state.grabbedFighterId !== undefined,
+      player2Hp: p2 ? Math.round(p2.state.hp) : null,
+      player2Stamina: p2 ? Math.round(p2.state.stamina) : null,
+      player2Weapon: p2?.state.heldWeaponId ?? null,
+      roundWinnerName: this.roundWinnerName,
+      roundWinnerCharacter: this.roundWinnerCharacter,
+      matchWinnerName: this.matchWinnerName,
+      matchWinnerCharacter: this.matchWinnerCharacter,
+      scoreboard,
+      podium: rankMatchStandings(scoreboard),
+      projectedFighters: projected,
+      hitBanner: this.hitBanner,
+    });
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('mousemove', this.handlePointerMove);
+    window.removeEventListener('mousedown', this.handleMouseDown);
+    window.removeEventListener('contextmenu', this.handleContextMenu);
+    window.removeEventListener('blur', this.handleBlur);
+    document.removeEventListener('visibilitychange', this.handleBlur);
+    this.resizeObserver?.disconnect();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Plush Brawl — Party Arena",
+  "description": "A 3D active-ragdoll party brawler inspired by toy plushie fighters across sky bomber wings and submarine decks, complete with interactive physics weapons and a Unity 6 C# architecture blueprint.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
