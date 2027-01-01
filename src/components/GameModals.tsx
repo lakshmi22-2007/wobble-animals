@@ -1,6 +1,7 @@
 import React from 'react';
-import { Home, Keyboard, Play, RotateCcw, Trophy } from 'lucide-react';
+import { Crown, Home, Keyboard, Play, RotateCcw, Trophy } from 'lucide-react';
 import type { HudSnapshot, ScoreboardEntry } from '../game/types';
+import { CHARACTER_PORTRAITS } from './CharacterPortraits';
 
 interface GameModalsProps {
   hud: HudSnapshot;
@@ -75,41 +76,81 @@ export const GameModals: React.FC<GameModalsProps> = ({
   }
 
   if (hud.phase === 'round_end') {
+    const winnerEntry =
+      hud.scoreboard.find((e) => hud.roundWinnerName && e.name === hud.roundWinnerName) ?? null;
+    const winnerChar = hud.roundWinnerCharacter ?? winnerEntry?.characterId ?? null;
+    const maxWins = hud.scoreboard.reduce((m, e) => Math.max(m, e.roundsWon), 0);
+
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center pointer-events-none p-4">
-        <div className="rounded-3xl bg-[#18283b]/90 px-8 py-6 text-center text-white shadow-2xl max-w-md w-full">
-          <div className="text-xs font-extrabold uppercase tracking-widest text-[#ffe45e]">
+        <div className="relative rounded-[30px] bg-[#fff9ec]/97 border-[3px] border-[#25364a] px-7 pt-10 pb-6 text-center text-[#1f2f42] shadow-[0_10px_0_rgba(37,54,74,0.28),0_22px_44px_rgba(22,34,50,0.34)] max-w-[460px] w-full">
+          {/* Floating Gold Crown Badge */}
+          <div className="absolute -top-6 left-1/2 -translate-x-1/2 w-12 h-12 rounded-2xl bg-[#ffe454] border-[3px] border-[#25364a] flex items-center justify-center shadow-[0_4px_0_rgba(37,54,74,0.28)]">
+            <Crown className="w-6 h-6 text-[#8c5200] fill-[#fff3b0]" aria-hidden="true" />
+          </div>
+
+          {/* Winner Spotlight Header */}
+          <div className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#b36b12]">
             Round {hud.roundNumber} / {hud.totalRounds} Winner
           </div>
-          <div className="mt-1 font-display text-4xl md:text-5xl font-bold tracking-tight">
-            {hud.roundWinnerName ?? 'Draw'}
-          </div>
-          <div className="mt-4 grid grid-cols-4 gap-2">
-            {hud.scoreboard.map((entry) => (
+
+          <div className="mt-3 flex items-center justify-center gap-3.5">
+            {winnerChar && (
               <div
-                key={entry.id}
-                className={`rounded-xl px-2 py-2 flex flex-col items-center ${
-                  entry.isLocalPlayer
-                    ? 'bg-[#ffe454]/22 ring-2 ring-[#ffe454]'
-                    : 'bg-white/10'
-                }`}
+                className="w-16 h-16 rounded-full overflow-hidden bg-white shrink-0 border-[3px] border-[#f0b400] shadow-[0_4px_0_rgba(208,140,0,0.32)]"
               >
-                <span
-                  className="w-2.5 h-2.5 rounded-full mb-1"
-                  style={{ backgroundColor: entry.ringColor }}
-                />
-                <span
-                  className={`text-[10px] font-extrabold truncate max-w-full ${
-                    entry.isLocalPlayer ? 'text-[#ffe454]' : 'text-white/90'
+                {CHARACTER_PORTRAITS[winnerChar]}
+              </div>
+            )}
+            <div className="font-display text-4xl md:text-5xl font-bold tracking-tight text-[#1f2f42] leading-none">
+              {hud.roundWinnerName ?? 'Draw'}
+            </div>
+          </div>
+
+          {/* Standings Strip with Animal Portraits */}
+          <div className="mt-5 grid grid-cols-4 gap-2.5">
+            {hud.scoreboard.map((entry) => {
+              const isRoundWinner = winnerEntry ? entry.id === winnerEntry.id : false;
+              const isLeader = maxWins > 0 && entry.roundsWon === maxWins;
+              return (
+                <div
+                  key={entry.id}
+                  className={`relative rounded-[18px] px-2 pt-2.5 pb-2 flex flex-col items-center border-2 ${
+                    isRoundWinner
+                      ? 'bg-[#fff0b3] border-[#f0b400] shadow-[0_3px_0_rgba(208,140,0,0.28)]'
+                      : entry.isLocalPlayer
+                      ? 'bg-[#fff5cc] border-[#e6be44]'
+                      : 'bg-[#f2ebde] border-[#dfd5c3]'
                   }`}
                 >
-                  {entry.isLocalPlayer ? 'YOU' : entry.name}
-                </span>
-                <span className="font-mono text-lg font-extrabold leading-tight tabular-nums">
-                  {entry.roundsWon}
-                </span>
-              </div>
-            ))}
+                  {isLeader && (
+                    <Crown
+                      className="w-3.5 h-3.5 text-[#c77d00] fill-[#ffe454] absolute -top-2.5 right-1.5"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <div
+                    className="w-11 h-11 rounded-[12px] overflow-hidden bg-white mb-1.5"
+                    style={{ boxShadow: `0 0 0 2.5px ${entry.ringColor}` }}
+                  >
+                    {CHARACTER_PORTRAITS[entry.characterId]}
+                  </div>
+                  <span
+                    className={`text-[10px] font-extrabold uppercase tracking-wide truncate max-w-full leading-tight ${
+                      entry.isLocalPlayer ? 'text-[#8c5a00]' : 'text-[#4e6073]'
+                    }`}
+                  >
+                    {entry.isLocalPlayer ? 'YOU' : entry.name.split(' ').slice(-1)[0]}
+                  </span>
+                  <div className="flex items-baseline gap-0.5 mt-0.5">
+                    <span className="font-display text-2xl font-bold leading-none tabular-nums text-[#1f2f42]">
+                      {entry.roundsWon}
+                    </span>
+                    <span className="text-[10px] font-extrabold text-[#758699]">W</span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>
