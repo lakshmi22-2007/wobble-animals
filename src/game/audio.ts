@@ -71,6 +71,31 @@ export class GameAudio {
       osc.frequency.setValueAtTime(680, now + 0.08);
       gain.gain.setValueAtTime(0.11, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    } else if (weaponKind === 'plunger') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(560, now + 0.09);
+      osc.frequency.exponentialRampToValueAtTime(220, now + 0.22);
+      gain.gain.setValueAtTime(0.16, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    } else if (weaponKind === 'racket') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(410, now);
+      osc.frequency.exponentialRampToValueAtTime(190, now + 0.16);
+      gain.gain.setValueAtTime(0.19, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    } else if (weaponKind === 'bat' || weaponKind === 'shovel' || weaponKind === 'nunchucks') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(weaponKind === 'shovel' ? 390 : 280, now);
+      osc.frequency.exponentialRampToValueAtTime(85, now + 0.16);
+      gain.gain.setValueAtTime(0.21, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    } else if (weaponKind === 'crossbow' || weaponKind === 'boomerang') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(weaponKind === 'crossbow' ? 620 : 320, now);
+      osc.frequency.exponentialRampToValueAtTime(140, now + 0.15);
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
     } else {
       osc.type = heavy ? 'triangle' : 'sine';
       const f = heavy ? 175 : 260;

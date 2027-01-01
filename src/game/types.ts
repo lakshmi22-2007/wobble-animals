@@ -14,7 +14,19 @@ export type GameMode = '1p' | '2p' | 'online';
 
 export type MapId = 'toy_ring' | 'broken_arrow' | 'typhoon' | 'ruins';
 
-export type WeaponId = 'pan' | 'bomb' | 'hammer' | 'lollipop';
+export type WeaponId =
+  | 'pan'
+  | 'bomb'
+  | 'hammer'
+  | 'lollipop'
+  | 'shovel'
+  | 'racket'
+  | 'plunger'
+  | 'taser'
+  | 'nunchucks'
+  | 'boomerang'
+  | 'bat'
+  | 'crossbow';
 
 export type GamePhase = 'title' | 'countdown' | 'playing' | 'paused' | 'round_end' | 'gameover';
 
@@ -65,7 +77,7 @@ export interface WeaponSpec {
   reach: number;
   mass: number;
   staminaCost: number;
-  kind: 'melee' | 'explosive';
+  kind: 'melee' | 'explosive' | 'ranged';
   durability: number;
   accentHex: string;
 }
@@ -438,6 +450,110 @@ export const WEAPONS: WeaponSpec[] = [
     kind: 'melee',
     durability: 6,
     accentHex: '#d92848',
+  },
+  {
+    id: 'shovel',
+    name: 'Shovel',
+    role: 'Scoop & launch bonk',
+    damageMultiplier: 1.55,
+    knockback: 12.2,
+    reach: 2.35,
+    mass: 1.45,
+    staminaCost: 15,
+    kind: 'melee',
+    durability: 6,
+    accentHex: '#5a6678',
+  },
+  {
+    id: 'racket',
+    name: 'Tennis Racket',
+    role: 'Bouncy volley smash',
+    damageMultiplier: 1.25,
+    knockback: 14.8,
+    reach: 2.4,
+    mass: 0.9,
+    staminaCost: 11,
+    kind: 'melee',
+    durability: 7,
+    accentHex: '#63c74d',
+  },
+  {
+    id: 'plunger',
+    name: 'Plunger',
+    role: 'Goofy rubber boing',
+    damageMultiplier: 1.15,
+    knockback: 11.4,
+    reach: 2.15,
+    mass: 0.85,
+    staminaCost: 10,
+    kind: 'melee',
+    durability: 8,
+    accentHex: '#d95367',
+  },
+  {
+    id: 'taser',
+    name: 'Taser',
+    role: 'Shock stun zapper',
+    damageMultiplier: 1.35,
+    knockback: 9.2,
+    reach: 2.25,
+    mass: 1.0,
+    staminaCost: 13,
+    kind: 'melee',
+    durability: 5,
+    accentHex: '#f5cf2e',
+  },
+  {
+    id: 'nunchucks',
+    name: 'Nunchucks',
+    role: 'Fast combo flail',
+    damageMultiplier: 1.3,
+    knockback: 9.8,
+    reach: 2.15,
+    mass: 0.95,
+    staminaCost: 9,
+    kind: 'melee',
+    durability: 8,
+    accentHex: '#b88254',
+  },
+  {
+    id: 'boomerang',
+    name: 'Boomerang',
+    role: 'Spinning throw arc',
+    damageMultiplier: 1.35,
+    knockback: 11.2,
+    reach: 2.0,
+    mass: 0.8,
+    staminaCost: 12,
+    kind: 'ranged',
+    durability: 5,
+    accentHex: '#d99a52',
+  },
+  {
+    id: 'bat',
+    name: 'Baseball Bat',
+    role: 'Home-run knockback',
+    damageMultiplier: 1.6,
+    knockback: 15.2,
+    reach: 2.45,
+    mass: 1.3,
+    staminaCost: 14,
+    kind: 'melee',
+    durability: 6,
+    accentHex: '#cf9663',
+  },
+  {
+    id: 'crossbow',
+    name: 'Crossbow',
+    role: 'Long-range cork bolt',
+    damageMultiplier: 1.4,
+    knockback: 10.6,
+    reach: 2.0,
+    mass: 1.35,
+    staminaCost: 12,
+    kind: 'ranged',
+    durability: 5,
+    accentHex: '#7ac74f',
   },
 ];
 

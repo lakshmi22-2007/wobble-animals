@@ -15,7 +15,7 @@ import {
   stepStamina,
 } from './rules';
 import { DEFAULT_CONTROLS, findKeyConflict, formatKeyCode } from './controls';
-import { CHARACTERS, MAP_MAP, PHYSICS_CONFIG, type FighterPhysicsState } from './types';
+import { CHARACTERS, MAP_MAP, PHYSICS_CONFIG, WEAPONS, type FighterPhysicsState } from './types';
 
 function makeFighter(overrides: Partial<FighterPhysicsState> = {}): FighterPhysicsState {
   return {
@@ -234,6 +234,27 @@ test('new Mossy Ruins map defines valid rectangular bounds and kill floor', () =
   assert.equal(isPointOnArena(12.5, 8.2, MAP_MAP.ruins, 0), true);
   assert.equal(isPointOnArena(14.5, 0, MAP_MAP.ruins, 0), false);
   assert.equal(isEliminatedByBounds(-4.8, MAP_MAP.ruins), true);
+});
+
+test('all 12 toy equipment items define valid unique stats and deal damage on impact', () => {
+  assert.equal(WEAPONS.length, 12);
+  const expectedIds = [
+    'pan', 'bomb', 'hammer', 'lollipop',
+    'shovel', 'racket', 'plunger', 'taser',
+    'nunchucks', 'boomerang', 'bat', 'crossbow',
+  ];
+  const ids = WEAPONS.map((w) => w.id);
+  for (const id of expectedIds) {
+    assert.equal(ids.includes(id as typeof ids[number]), true, `missing weapon ${id}`);
+  }
+  for (const w of WEAPONS) {
+    assert.ok(w.damageMultiplier > 1);
+    assert.ok(w.knockback > 0);
+    assert.ok(w.reach >= 2.0);
+    assert.ok(w.durability >= 1);
+    const hit = calculateVelocityDamage(11.5, w.id, 100, false, () => 0.99);
+    assert.ok(hit.damage > 0, `${w.id} should deal damage`);
+  }
 });
 
 

@@ -73,6 +73,21 @@ interface WorldWeapon {
   fallingWithChute: boolean;
 }
 
+interface ActiveProjectile {
+  kind: 'bolt' | 'boomerang';
+  mesh: THREE.Group;
+  ownerId: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  life: number;
+  age: number;
+  returning: boolean;
+  hitIds: Set<number>;
+}
+
 interface ParticleSlot {
   active: boolean;
   x: number;
@@ -198,6 +213,7 @@ export class WobbleAnimalsEngine {
   // Dynamic entities
   private fighters: FighterEntity[] = [];
   private weapons: WorldWeapon[] = [];
+  private projectiles: ActiveProjectile[] = [];
   private nextEntityId = 1;
   private weaponSpawnTimer = 3.2;
   private hazardTimer = 8.0;
@@ -901,6 +917,10 @@ export class WobbleAnimalsEngine {
       if (w.dropShadow) this.scene.remove(w.dropShadow);
     }
     this.weapons = [];
+    for (const p of this.projectiles) {
+      this.scene.remove(p.mesh);
+    }
+    this.projectiles = [];
   }
 
   private spawnFighters(resetScores: boolean): void {
@@ -1023,9 +1043,28 @@ export class WobbleAnimalsEngine {
       });
     }
 
-    // Immediate parachute drop of a Frying Pan & Bomb so action starts fun right away!
-    this.spawnWeapon('pan', -3.2, 8.2, -1.6, true);
-    this.spawnWeapon('bomb', 3.4, 9.8, 1.4, true);
+    // Immediate parachute drop of 3 varied equipment items so players experience the full toy arsenal right away!
+    const roundSeed = (this.roundNumber - 1) * 3;
+    const starterPool: WeaponId[] = [
+      'shovel',
+      'racket',
+      'crossbow',
+      'taser',
+      'bat',
+      'boomerang',
+      'plunger',
+      'nunchucks',
+      'pan',
+      'lollipop',
+      'hammer',
+      'bomb',
+    ];
+    const w0 = starterPool[roundSeed % starterPool.length];
+    const w1 = starterPool[(roundSeed + 1) % starterPool.length];
+    const w2 = starterPool[(roundSeed + 2) % starterPool.length];
+    this.spawnWeapon(w0, -4.0, 8.2, -1.6, true);
+    this.spawnWeapon(w1, 0.2, 9.6, 2.2, true);
+    this.spawnWeapon(w2, 4.2, 8.9, -1.4, true);
   }
 
   private beginRoundCountdown(): void {
@@ -1066,6 +1105,7 @@ export class WobbleAnimalsEngine {
   ): void {
     const spec = WEAPON_MAP[weaponId];
     const mesh = buildWeaponMesh(weaponId, this.weaponTextures);
+    mesh.scale.setScalar(1.24);
     mesh.position.set(x, y, z);
 
     let parachute: THREE.Group | null = null;
@@ -1530,12 +1570,12 @@ export class WobbleAnimalsEngine {
 
     this.stepArenaHazard(dt);
 
-    // Periodic parachute drops of Frying Pans, Bombs, 1000T Hammers & Lollipops!
+    // Periodic parachute drops drawn fairly from all 12 toy equipment items!
     this.weaponSpawnTimer -= dt;
-    if (this.weaponSpawnTimer <= 0 && this.weapons.length < 5) {
-      this.weaponSpawnTimer = 6.2;
+    if (this.weaponSpawnTimer <= 0 && this.weapons.length < 7) {
+      this.weaponSpawnTimer = 4.6;
       const roll = Math.random();
-      const wid: WeaponId = roll < 0.42 ? 'pan' : roll < 0.78 ? 'bomb' : WEAPONS[Math.floor(Math.random() * WEAPONS.length)].id;
+      const wid: WeaponId = roll < 0.14 ? 'bomb' : WEAPONS[Math.floor(Math.random() * WEAPONS.length)].id;
       const angle = Math.random() * Math.PI * 2;
       const maxR = (map.shape === 'circle' ? map.radius : Math.min(map.halfWidth, map.halfDepth)) * (1 - shrinkRatio) * 0.65;
       const dist = Math.random() * maxR;
@@ -2015,13 +2055,76 @@ export class WobbleAnimalsEngine {
     const s = attacker.state;
     const weapon = s.heldWeaponId ? WEAPON_MAP[s.heldWeaponId] : null;
     s.punchAnim = 1.0;
-    s.attackCooldown = 0.35;
+    s.attackCooldown = s.heldWeaponId === 'nunchucks' ? 0.22 : 0.35;
     if (weapon) {
       s.stamina = Math.max(0, s.stamina - weapon.staminaCost * 0.4);
     }
 
     const fwdX = Math.sin(s.yaw);
     const fwdZ = Math.cos(s.yaw);
+
+    // Ranged specials: Crossbow cork bolt & spinning Boomerang throw!
+    if (s.heldWeaponId === 'crossbow') {
+      const boltMesh = new THREE.Group();
+      const shaft = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.04, 0.04, 0.78, 8),
+        new THREE.MeshStandardMaterial({ color: 0xb97c46, roughness: 0.55 }),
+      );
+      shaft.rotation.x = Math.PI * 0.5;
+      const cork = new THREE.Mesh(
+        new THREE.SphereGeometry(0.11, 10, 10),
+        new THREE.MeshStandardMaterial({ color: 0xe6d2ad, roughness: 0.6 }),
+      );
+      cork.position.z = 0.38;
+      boltMesh.add(shaft, cork);
+      boltMesh.position.set(s.x + fwdX * 0.9, s.y + 0.95, s.z + fwdZ * 0.9);
+      boltMesh.rotation.y = s.yaw;
+      this.scene.add(boltMesh);
+      this.projectiles.push({
+        kind: 'bolt',
+        mesh: boltMesh,
+        ownerId: s.id,
+        x: boltMesh.position.x,
+        y: boltMesh.position.y,
+        z: boltMesh.position.z,
+        vx: fwdX * 17.5,
+        vz: fwdZ * 17.5,
+        life: 0.95,
+        age: 0,
+        returning: false,
+        hitIds: new Set(),
+      });
+      this.audio.playHit('crossbow', false);
+      attacker.heldWeaponDurability -= 1;
+      if (attacker.heldWeaponDurability <= 0) this.clearHeldWeapon(attacker);
+      return;
+    }
+
+    if (s.heldWeaponId === 'boomerang') {
+      const boomMesh = buildWeaponMesh('boomerang', this.weaponTextures);
+      boomMesh.position.set(s.x + fwdX * 0.9, s.y + 0.95, s.z + fwdZ * 0.9);
+      boomMesh.rotation.x = Math.PI * 0.5;
+      this.scene.add(boomMesh);
+      this.projectiles.push({
+        kind: 'boomerang',
+        mesh: boomMesh,
+        ownerId: s.id,
+        x: boomMesh.position.x,
+        y: boomMesh.position.y,
+        z: boomMesh.position.z,
+        vx: fwdX * 13.5,
+        vz: fwdZ * 13.5,
+        life: 1.5,
+        age: 0,
+        returning: false,
+        hitIds: new Set(),
+      });
+      this.audio.playHit('boomerang', false);
+      attacker.heldWeaponDurability -= 1;
+      if (attacker.heldWeaponDurability <= 0) this.clearHeldWeapon(attacker);
+      return;
+    }
+
     s.vx += fwdX * 3.8;
     s.vz += fwdZ * 3.8;
 
@@ -2032,6 +2135,13 @@ export class WobbleAnimalsEngine {
       if (dist <= reach) {
         const relSpeed = 10.6 + Math.hypot(s.vx, s.vz) * 0.45;
         this.applyHit(attacker, target, relSpeed, s.heldWeaponId, false);
+        if (s.heldWeaponId === 'taser') {
+          target.state.koTimer = Math.max(target.state.koTimer, 1.15);
+          this.spawnParticles(target.state.x, target.state.y + 1.0, target.state.z, 12, 0x7ef6ff, 5.8, 0.4, 0.95);
+        } else if (s.heldWeaponId === 'racket' || s.heldWeaponId === 'bat' || s.heldWeaponId === 'shovel') {
+          target.state.vy = Math.max(target.state.vy, 6.2);
+          this.spawnParticles(target.state.x, target.state.y + 0.9, target.state.z, 8, 0xffe454, 5.2, 0.45, 1.0);
+        }
         if (weapon) {
           attacker.heldWeaponDurability -= 1;
           if (attacker.heldWeaponDurability <= 0) this.clearHeldWeapon(attacker);
@@ -2271,6 +2381,52 @@ export class WobbleAnimalsEngine {
         this.scene.remove(w.mesh);
         if (w.dropShadow) this.scene.remove(w.dropShadow);
         this.weapons.splice(i, 1);
+      }
+    }
+
+    // Step flying Crossbow bolts & spinning returning Boomerangs!
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      p.age += dt;
+      p.life -= dt;
+      if (p.kind === 'boomerang') {
+        if (p.age > 0.55) p.returning = true;
+        if (p.returning) {
+          const owner = this.fighters.find((f) => f.state.id === p.ownerId && f.state.alive);
+          if (owner) {
+            const dx = owner.state.x - p.x;
+            const dz = owner.state.z - p.z;
+            const len = Math.hypot(dx, dz) || 1;
+            p.vx += ((dx / len) * 15 - p.vx) * Math.min(1, dt * 6);
+            p.vz += ((dz / len) * 15 - p.vz) * Math.min(1, dt * 6);
+            if (len < 1.1) p.life = 0;
+          }
+        }
+        p.mesh.rotation.z += dt * 18;
+      }
+
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+      p.mesh.position.set(p.x, p.y, p.z);
+
+      const attacker = this.fighters.find((f) => f.state.id === p.ownerId) ?? null;
+      for (const target of this.fighters) {
+        if (!target.state.alive || target.state.id === p.ownerId || p.hitIds.has(target.state.id)) continue;
+        if (Math.hypot(target.state.x - p.x, target.state.z - p.z) < 0.95) {
+          p.hitIds.add(target.state.id);
+          this.applyHit(attacker, target, 12.2, p.kind === 'bolt' ? 'crossbow' : 'boomerang', false);
+          this.spawnParticles(p.x, p.y, p.z, 7, 0xffe454, 4.5, 0.35, 0.8);
+          if (p.kind === 'bolt') {
+            p.life = 0;
+            break;
+          }
+          p.returning = true;
+        }
+      }
+
+      if (p.life <= 0) {
+        this.scene.remove(p.mesh);
+        this.projectiles.splice(i, 1);
       }
     }
   }
