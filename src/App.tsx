@@ -7,6 +7,7 @@ import {
   type MapId,
   PHYSICS_CONFIG,
 } from './game/types';
+import { clampTotalRounds } from './game/rules';
 import { type ControlConfig, loadControls } from './game/controls';
 import { type OnlineRoomInfo, PartyNetClient } from './game/net';
 import { TitleShowcase } from './components/TitleShowcase';
@@ -16,6 +17,18 @@ import { ControlsModal } from './components/ControlsModal';
 import { MultiplayerLobby } from './components/MultiplayerLobby';
 
 const DISPLAY_NAME_KEY = 'wobble_animals_name_v1';
+const TOTAL_ROUNDS_KEY = 'wobble_animals_rounds_v1';
+
+function loadTotalRounds(): number {
+  if (typeof window === 'undefined') return PHYSICS_CONFIG.totalRounds;
+  try {
+    const saved = window.localStorage.getItem(TOTAL_ROUNDS_KEY);
+    if (saved !== null) return clampTotalRounds(Number(saved));
+  } catch {
+    // ignore storage errors
+  }
+  return PHYSICS_CONFIG.totalRounds;
+}
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
@@ -71,6 +84,7 @@ export default function App() {
   const [selectedCharacter, setSelectedCharacter] = useState<CharacterId>('corgi');
   const [selectedMode, setSelectedMode] = useState<GameMode>('1p');
   const [selectedMap, setSelectedMap] = useState<MapId>('toy_ring');
+  const [totalRounds, setTotalRounds] = useState<number>(() => loadTotalRounds());
   const [muted, setMuted] = useState(false);
 
   const [controls, setControls] = useState<ControlConfig>(() => loadControls());
@@ -85,6 +99,7 @@ export default function App() {
   const selectedCharRef = useRef(selectedCharacter);
   const selectedModeRef = useRef(selectedMode);
   const selectedMapRef = useRef(selectedMap);
+  const totalRoundsRef = useRef(totalRounds);
   const controlsRef = useRef(controls);
   const onlineYouIdRef = useRef(onlineYouId);
   const showModalRef = useRef(false);
@@ -92,6 +107,7 @@ export default function App() {
   selectedCharRef.current = selectedCharacter;
   selectedModeRef.current = selectedMode;
   selectedMapRef.current = selectedMap;
+  totalRoundsRef.current = totalRounds;
   controlsRef.current = controls;
   onlineYouIdRef.current = onlineYouId;
   showModalRef.current = showControls || showMultiplayer;
@@ -104,6 +120,7 @@ export default function App() {
       setHud(snapshot);
     });
     engine.setControls(controlsRef.current);
+    engine.setTotalRounds(totalRoundsRef.current);
     engineRef.current = engine;
 
     const params = new URLSearchParams(window.location.search);
@@ -112,6 +129,7 @@ export default function App() {
         selectedCharRef.current,
         selectedMapRef.current,
         selectedModeRef.current,
+        totalRoundsRef.current,
       );
     }
 
@@ -141,6 +159,7 @@ export default function App() {
           selectedCharRef.current,
           selectedMapRef.current,
           selectedModeRef.current,
+          totalRoundsRef.current,
         );
       }
     };
@@ -159,10 +178,14 @@ export default function App() {
         setOnlineYouId(youId);
         onlineYouIdRef.current = youId;
         setOnlineRoom(room);
+        setTotalRounds(clampTotalRounds(room.totalRounds));
+        engineRef.current?.setTotalRounds(room.totalRounds);
         setNetError(null);
       },
       onRoomUpdate: (room) => {
         setOnlineRoom(room);
+        setTotalRounds(clampTotalRounds(room.totalRounds));
+        engineRef.current?.setTotalRounds(room.totalRounds);
       },
       onMatchStarted: (room) => {
         setOnlineRoom(room);
@@ -238,11 +261,25 @@ export default function App() {
     }
   };
 
+  const handleChangeTotalRounds = (nextRounds: number) => {
+    const clean = clampTotalRounds(nextRounds);
+    setTotalRounds(clean);
+    engineRef.current?.setTotalRounds(clean);
+    try {
+      window.localStorage.setItem(TOTAL_ROUNDS_KEY, String(clean));
+    } catch {
+      // ignore storage errors
+    }
+    if (onlineRoom && netRef.current && onlineYouId && onlineRoom.hostId === onlineYouId) {
+      netRef.current.setTotalRounds(clean);
+    }
+  };
+
   const handleStart = () => {
     (document.activeElement as HTMLElement | null)?.blur?.();
     const localMode: GameMode = selectedMode === 'online' ? '1p' : selectedMode;
     setSelectedMode(localMode);
-    engineRef.current?.startMatch(selectedCharacter, selectedMap, localMode);
+    engineRef.current?.startMatch(selectedCharacter, selectedMap, localMode, totalRounds);
   };
 
   const handlePlayAgain = () => {
@@ -279,7 +316,7 @@ export default function App() {
   const handleCreateParty = () => {
     setNetError(null);
     const client = ensureNetClient();
-    client.createRoom(displayName.trim() || 'Player', selectedCharacter, selectedMap);
+    client.createRoom(displayName.trim() || 'Player', selectedCharacter, selectedMap, totalRounds);
   };
 
   const handleJoinParty = (code: string) => {
@@ -304,10 +341,12 @@ export default function App() {
           selectedCharacter={selectedCharacter}
           selectedMode={selectedMode === 'online' ? '1p' : selectedMode}
           selectedMap={selectedMap}
+          totalRounds={totalRounds}
           controls={controls}
           onSelectCharacter={handleSelectCharacter}
           onSelectMode={handleSelectMode}
           onSelectMap={handleSelectMap}
+          onChangeTotalRounds={handleChangeTotalRounds}
           onOpenControls={() => setShowControls(true)}
           onOpenMultiplayer={handleOpenMultiplayer}
           onStart={handleStart}
@@ -357,10 +396,12 @@ export default function App() {
           displayName={displayName}
           selectedCharacter={selectedCharacter}
           selectedMap={selectedMap}
+          totalRounds={totalRounds}
           errorMsg={netError}
           onChangeName={handleChangeDisplayName}
           onSelectCharacter={handleSelectCharacter}
           onSelectMap={handleSelectMap}
+          onChangeTotalRounds={handleChangeTotalRounds}
           onCreateParty={handleCreateParty}
           onJoinParty={handleJoinParty}
           onStartMatch={handleStartOnlineMatch}

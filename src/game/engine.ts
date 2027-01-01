@@ -19,6 +19,7 @@ import {
 } from './types';
 import {
   calculateVelocityDamage,
+  clampTotalRounds,
   computeBalanceStrength,
   computeBotInput,
   computeExplosionImpulse,
@@ -26,6 +27,7 @@ import {
   evaluateRoundOutcome,
   isEliminatedByBounds,
   isPointOnArena,
+  pickDistinctBotCharacters,
   rankMatchStandings,
   stepStamina,
 } from './rules';
@@ -178,6 +180,8 @@ export class WobbleAnimalsEngine {
   private phase: GamePhase = 'title';
   private phaseBeforePause: 'playing' | 'countdown' = 'playing';
   private roundNumber = 1;
+  private totalRounds = PHYSICS_CONFIG.totalRounds;
+  private matchRosterIds: CharacterId[] = [];
   private countdownTimer = 0;
   private lastCountdownInt = 4;
   private roundElapsed = 0;
@@ -412,7 +416,17 @@ export class WobbleAnimalsEngine {
     this.mouseDropkickQueued = false;
   }
 
-  public startMatch(characterId?: CharacterId, mapId?: MapId, mode?: GameMode): void {
+  public setTotalRounds(rounds: number): void {
+    this.totalRounds = clampTotalRounds(rounds);
+    this.emitHud();
+  }
+
+  public startMatch(
+    characterId?: CharacterId,
+    mapId?: MapId,
+    mode?: GameMode,
+    totalRounds?: number,
+  ): void {
     this.audio.unlock();
     this.clearPodium();
     this.netClient = null;
@@ -427,6 +441,7 @@ export class WobbleAnimalsEngine {
     if (characterId) this.selectedCharacter = characterId;
     if (mapId) this.mapId = mapId;
     if (mode && mode !== 'online') this.mode = mode;
+    if (totalRounds !== undefined) this.totalRounds = clampTotalRounds(totalRounds);
     this.roundNumber = 1;
     this.matchWinnerName = null;
     this.matchWinnerCharacter = null;
@@ -466,6 +481,7 @@ export class WobbleAnimalsEngine {
     }
 
     this.roundNumber = 1;
+    this.totalRounds = clampTotalRounds(room.totalRounds ?? PHYSICS_CONFIG.totalRounds);
     this.matchWinnerName = null;
     this.matchWinnerCharacter = null;
 
@@ -514,6 +530,9 @@ export class WobbleAnimalsEngine {
     const prevPhase = this.phase;
     this.phase = state.phase;
     this.roundNumber = state.roundNumber;
+    if (typeof state.totalRounds === 'number') {
+      this.totalRounds = clampTotalRounds(state.totalRounds);
+    }
     this.countdownTimer = state.countdownTimer;
     this.roundElapsed = state.roundElapsed;
     this.hazardActive = state.hazardActive;
@@ -778,6 +797,14 @@ export class WobbleAnimalsEngine {
       this.hemiLight.intensity = 0.85;
       this.keyLight.color.setHex(0xfff7e6);
       this.keyLight.intensity = 1.75;
+    } else if (this.mapId === 'ruins') {
+      this.scene.background = new THREE.Color(0x9bd6aa);
+      this.scene.fog = new THREE.Fog(0xc4e8b7, 30, 92);
+      this.hemiLight.color.setHex(0xfff4d4);
+      this.hemiLight.groundColor.setHex(0x4b7528);
+      this.hemiLight.intensity = 0.68;
+      this.keyLight.color.setHex(0xffeec9);
+      this.keyLight.intensity = 1.42;
     } else {
       this.scene.background = new THREE.Color(0x5bbfd6);
       this.scene.fog = new THREE.Fog(0x8bd9e6, 24, 72);
@@ -886,30 +913,32 @@ export class WobbleAnimalsEngine {
     this.clearArenaEntities();
 
     let poolIds: CharacterId[] = [];
-    if (this.mode === 'online' && this.onlineRoom) {
-      const taken = new Set<CharacterId>();
-      const bySlot = new Map<number, CharacterId>();
-      for (const p of this.onlineRoom.players) {
-        bySlot.set(p.slot, p.characterId);
-        taken.add(p.characterId);
-      }
-      const fallbacks = CHARACTERS.map((c) => c.id);
-      for (let slot = 1; slot <= 4; slot++) {
-        if (bySlot.has(slot)) {
-          poolIds.push(bySlot.get(slot)!);
-        } else {
-          const unused = fallbacks.find((id) => !taken.has(id)) ?? fallbacks[(slot - 1) % fallbacks.length];
-          taken.add(unused);
-          poolIds.push(unused);
-        }
-      }
+    if (!resetScores && this.matchRosterIds.length === 4) {
+      poolIds = [...this.matchRosterIds];
     } else {
-      poolIds = [this.selectedCharacter];
-      for (const c of CHARACTERS) {
-        if (c.id !== this.selectedCharacter && poolIds.length < 4) {
-          poolIds.push(c.id);
+      const allIds = CHARACTERS.map((c) => c.id);
+      if (this.mode === 'online' && this.onlineRoom) {
+        const taken: CharacterId[] = [];
+        const bySlot = new Map<number, CharacterId>();
+        for (const p of this.onlineRoom.players) {
+          bySlot.set(p.slot, p.characterId);
+          taken.push(p.characterId);
         }
+        const needed = 4 - bySlot.size;
+        const randomBots = pickDistinctBotCharacters(taken, allIds, needed);
+        let botCursor = 0;
+        for (let slot = 1; slot <= 4; slot++) {
+          if (bySlot.has(slot)) {
+            poolIds.push(bySlot.get(slot)!);
+          } else {
+            poolIds.push(randomBots[botCursor++] ?? allIds[(slot - 1) % allIds.length]);
+          }
+        }
+      } else {
+        const bots = pickDistinctBotCharacters([this.selectedCharacter], allIds, 3);
+        poolIds = [this.selectedCharacter, ...bots];
       }
+      this.matchRosterIds = [...poolIds];
     }
 
     for (let i = 0; i < 4; i++) {
@@ -1570,7 +1599,7 @@ export class WobbleAnimalsEngine {
         isPlayer: f.state.isPlayer,
       })),
       this.roundNumber,
-      PHYSICS_CONFIG.totalRounds,
+      this.totalRounds,
       timeRemaining,
     );
 
@@ -1608,6 +1637,7 @@ export class WobbleAnimalsEngine {
       phase: this.phase,
       mapId: this.mapId,
       roundNumber: this.roundNumber,
+      totalRounds: this.totalRounds,
       countdownTimer: this.countdownTimer,
       roundElapsed: this.roundElapsed,
       shrinkRatio: computeShrinkRatio(this.roundElapsed),
@@ -1734,7 +1764,7 @@ export class WobbleAnimalsEngine {
   }
 
   private stepArenaHazard(dt: number): void {
-    if (!this.arena || this.mapId === 'toy_ring') return;
+    if (!this.arena || this.mapId === 'toy_ring' || this.mapId === 'ruins') return;
     this.hazardTimer -= dt;
     if (!this.hazardActive && this.hazardTimer <= 0) {
       this.hazardActive = true;
@@ -2453,7 +2483,7 @@ export class WobbleAnimalsEngine {
       mode: this.mode,
       mapId: this.mapId,
       roundNumber: this.roundNumber,
-      totalRounds: PHYSICS_CONFIG.totalRounds,
+      totalRounds: this.totalRounds,
       countdownValue: Math.max(0, Math.ceil(this.countdownTimer)),
       timeRemaining: Math.max(0, PHYSICS_CONFIG.roundDuration - this.roundElapsed),
       suddenDeath: computeShrinkRatio(this.roundElapsed) > 0,

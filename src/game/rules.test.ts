@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateVelocityDamage,
+  clampTotalRounds,
   computeBalanceStrength,
   computeBotInput,
   computeExplosionImpulse,
@@ -9,11 +10,12 @@ import {
   evaluateRoundOutcome,
   isEliminatedByBounds,
   isPointOnArena,
+  pickDistinctBotCharacters,
   rankMatchStandings,
   stepStamina,
 } from './rules';
 import { DEFAULT_CONTROLS, findKeyConflict, formatKeyCode } from './controls';
-import { MAP_MAP, PHYSICS_CONFIG, type FighterPhysicsState } from './types';
+import { CHARACTERS, MAP_MAP, PHYSICS_CONFIG, type FighterPhysicsState } from './types';
 
 function makeFighter(overrides: Partial<FighterPhysicsState> = {}): FighterPhysicsState {
   return {
@@ -193,3 +195,45 @@ test('controls conflict detection prevents duplicate bindings across P1 and P2',
   assert.equal(formatKeyCode('KeyW'), 'W');
   assert.equal(formatKeyCode('Numpad1'), 'Num 1');
 });
+
+test('editable match length clamps between 3 and 10 rounds and ends match on selected round', () => {
+  assert.equal(clampTotalRounds(1), 3);
+  assert.equal(clampTotalRounds(3), 3);
+  assert.equal(clampTotalRounds(6.4), 6);
+  assert.equal(clampTotalRounds(14), 10);
+  assert.equal(clampTotalRounds(Number.NaN), PHYSICS_CONFIG.totalRounds);
+
+  const customEnd = evaluateRoundOutcome(
+    [
+      { id: 1, alive: true, roundsWon: 2, kosDealt: 1, isPlayer: true },
+      { id: 2, alive: false, roundsWon: 1, kosDealt: 0, isPlayer: false },
+    ],
+    4,
+    4,
+    30,
+  );
+  assert.equal(customEnd.finished, true);
+  assert.equal(customEnd.matchFinished, true);
+  assert.equal(customEnd.matchWinnerId, 1);
+});
+
+test('10-animal roster assigns distinct unselected animals to AI bots', () => {
+  assert.equal(CHARACTERS.length, 10);
+  const allIds = CHARACTERS.map((c) => c.id);
+  const bots = pickDistinctBotCharacters(['corgi', 'pig'], allIds, 2, () => 0.35);
+  assert.equal(bots.length, 2);
+  assert.equal(bots.includes('corgi'), false);
+  assert.equal(bots.includes('pig'), false);
+  assert.notEqual(bots[0], bots[1]);
+});
+
+test('new Mossy Ruins map defines valid rectangular bounds and kill floor', () => {
+  assert.equal(MAP_MAP.ruins.name, 'Mossy Ruins');
+  assert.equal(MAP_MAP.ruins.shape, 'rect');
+  assert.equal(isPointOnArena(0, 0, MAP_MAP.ruins, 0), true);
+  assert.equal(isPointOnArena(12.5, 8.2, MAP_MAP.ruins, 0), true);
+  assert.equal(isPointOnArena(14.5, 0, MAP_MAP.ruins, 0), false);
+  assert.equal(isEliminatedByBounds(-4.8, MAP_MAP.ruins), true);
+});
+
+

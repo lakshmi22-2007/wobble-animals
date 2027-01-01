@@ -3,7 +3,10 @@ import { type MapId, MAP_MAP } from './types';
 import {
   createBomberWingTexture,
   createContactShadowTexture,
+  createMeadowGrassTexture,
+  createMossyStoneTileTexture,
   createOceanCausticsTexture,
+  createRunePillarTexture,
   createSubmarineDeckTexture,
   createToyCrateTexture,
   createToyWoodGridTexture,
@@ -405,7 +408,7 @@ export function buildArena(mapId: MapId, maxAnisotropy: number, isSoftwareGl: bo
       clouds.push(puff);
       group.add(puff);
     }
-  } else {
+  } else if (mapId === 'typhoon') {
     const deckTex = createSubmarineDeckTexture(maxAnisotropy);
     const deck = new THREE.Mesh(
       new THREE.BoxGeometry(spec.halfWidth * 2, 1.6, spec.halfDepth * 2),
@@ -489,6 +492,327 @@ export function buildArena(mapId: MapId, maxAnisotropy: number, isSoftwareGl: bo
     oceanMesh.rotation.x = -Math.PI * 0.5;
     oceanMesh.position.y = -1.65;
     group.add(oceanMesh);
+  } else {
+    // mapId === 'ruins': Sunlit Ancient Mossy Ruins Courtyard inspired by reference image
+    iceRadius = 0; // Solid stone footing — no invisible ice slip!
+    iceZone = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.1, 0.1),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    iceZone.visible = false;
+    tiltGroup.add(iceZone);
+
+    const tileTex = createMossyStoneTileTexture(maxAnisotropy);
+    const pillarTex = createRunePillarTexture(maxAnisotropy);
+    const grassTex = createMeadowGrassTexture(maxAnisotropy);
+    const crateTex = createToyCrateTexture(maxAnisotropy);
+    const propShadowTex = createContactShadowTexture();
+
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xa4ab9b, roughness: 0.82 });
+    const stoneDarkMat = new THREE.MeshStandardMaterial({ color: 0x767d6e, roughness: 0.88 });
+    const runeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: pillarTex, roughness: 0.8 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x5d351b, roughness: 0.78 });
+    const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x9c6d2c, roughness: 0.34, metalness: 0.74 });
+    const bronzeDarkMat = new THREE.MeshStandardMaterial({ color: 0x3b2a14, roughness: 0.65, metalness: 0.35 });
+    const ivyMat = new THREE.MeshStandardMaterial({ color: 0x417a21, roughness: 0.76 });
+    const ivyLightMat = new THREE.MeshStandardMaterial({ color: 0x67a82f, roughness: 0.7 });
+    const bannerMat = new THREE.MeshStandardMaterial({
+      color: 0x1f5c6e,
+      roughness: 0.72,
+      side: THREE.DoubleSide,
+    });
+    const pineMat1 = new THREE.MeshStandardMaterial({ color: 0x2e5b23, roughness: 0.84 });
+    const pineMat2 = new THREE.MeshStandardMaterial({ color: 0x41762c, roughness: 0.8 });
+
+    // Raised sunlit mossy limestone fighting platform
+    const deckMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: tileTex,
+      roughness: 0.72,
+    });
+    const deck = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.halfWidth * 2, 1.5, spec.halfDepth * 2),
+      [stoneMat, stoneMat, deckMat, stoneDarkMat, stoneMat, stoneMat],
+    );
+    deck.position.y = -0.75;
+    deck.receiveShadow = true;
+    deck.castShadow = true;
+    shrinkPlatformGroup.add(deck);
+
+    // Subtle stone perimeter curb trim (turns glowing red during Sudden Death!)
+    edgeTrimMat = new THREE.MeshStandardMaterial({ color: 0xb8c2aa, roughness: 0.72 });
+    edgeTrimMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.halfWidth * 2 + 0.36, 0.28, spec.halfDepth * 2 + 0.36),
+      edgeTrimMat,
+    );
+    edgeTrimMesh.position.y = -0.18;
+    shrinkPlatformGroup.add(edgeTrimMesh);
+
+    // Decorative low stone ledges along left/right back edges + crumbling ramp on front-left
+    const backTrimL = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.56, 0.75), stoneMat);
+    backTrimL.position.set(-spec.halfWidth + 2.9, 0.28, -spec.halfDepth + 0.38);
+    const backTrimR = backTrimL.clone();
+    backTrimR.position.x = spec.halfWidth - 2.9;
+    tiltGroup.add(backTrimL, backTrimR);
+
+    const sideLowWallL = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.52, 8.2), stoneMat);
+    sideLowWallL.position.set(-spec.halfWidth + 0.38, 0.26, -spec.halfDepth + 4.5);
+    const sideLowWallR = sideLowWallL.clone();
+    sideLowWallR.position.x = spec.halfWidth - 0.38;
+    tiltGroup.add(sideLowWallL, sideLowWallR);
+
+    // Fallen crumbling plank ramp & scattered rubble on left edge
+    const ramp = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.24, 0.88), stoneMat);
+    ramp.position.set(-spec.halfWidth - 0.9, -0.58, 3.6);
+    ramp.rotation.z = 0.42;
+    ramp.rotation.y = 0.14;
+    tiltGroup.add(ramp);
+    for (const [rx, ry, rz, rs] of [
+      [-spec.halfWidth - 1.1, -1.05, 5.1, 0.65],
+      [-spec.halfWidth - 0.7, -1.02, 2.2, 0.52],
+      [-spec.halfWidth - 1.5, -1.08, 4.1, 0.44],
+    ]) {
+      const rock = new THREE.Mesh(new THREE.BoxGeometry(rs, rs * 0.75, rs * 0.9), stoneDarkMat);
+      rock.position.set(rx, ry, rz);
+      rock.rotation.set(0.2, rx * 0.6, 0.15);
+      tiltGroup.add(rock);
+    }
+
+    // Center Back Wall: Tall Carved Rune Pillars & Recessed Ancient Gate Rubble
+    const backZ = -spec.halfDepth - 0.65;
+    for (const sx of [-3.3, 3.3]) {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(2.1, 6.2, 2.0), runeMat);
+      pillar.position.set(sx, 2.2, backZ);
+      pillar.castShadow = true;
+      pillar.receiveShadow = true;
+      tiltGroup.add(pillar);
+
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.55, 2.35), stoneMat);
+      cap.position.set(sx, 5.45, backZ);
+      const topStep = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.65, 1.5), stoneMat);
+      topStep.position.set(sx, 6.02, backZ);
+      tiltGroup.add(cap, topStep);
+    }
+    const centerWall = new THREE.Mesh(new THREE.BoxGeometry(4.6, 4.4, 1.5), stoneDarkMat);
+    centerWall.position.set(0, 1.35, backZ - 0.4);
+    tiltGroup.add(centerWall);
+    // Stone entry steps + rubble blocks
+    for (let s = 0; s < 3; s++) {
+      const step = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.34, 1.2 - s * 0.2), stoneMat);
+      step.position.set(0, 0.17 + s * 0.3, backZ + 1.0 - s * 0.35);
+      tiltGroup.add(step);
+    }
+    for (const [rx, ry, rz] of [
+      [-1.1, 1.45, backZ + 0.5],
+      [0.6, 1.6, backZ + 0.65],
+      [1.35, 1.35, backZ + 0.55],
+      [-0.3, 1.9, backZ + 0.4],
+    ]) {
+      const chunk = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.72, 0.78), stoneMat);
+      chunk.position.set(rx, ry, rz);
+      chunk.rotation.set(0.35, rx * 0.8, 0.25);
+      tiltGroup.add(chunk);
+    }
+
+    // Twin Bronze Bull-Head Relief Gates with ivy vines flanking the rune pillars!
+    const buildBullGate = (gx: number) => {
+      const gate = new THREE.Group();
+      gate.position.set(gx, 0, backZ);
+
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(5.6, 3.8, 0.9), woodMat);
+      frame.position.y = 1.6;
+      gate.add(frame);
+
+      const innerPlank = new THREE.Mesh(
+        new THREE.BoxGeometry(4.9, 3.2, 0.5),
+        new THREE.MeshStandardMaterial({ color: 0x52311b, roughness: 0.82 }),
+      );
+      innerPlank.position.set(0, 1.6, 0.32);
+      gate.add(innerPlank);
+
+      // Horizontal wood bars
+      for (const by of [0.85, 1.65, 2.45]) {
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(5.1, 0.16, 0.18), woodMat);
+        bar.position.set(0, by, 0.6);
+        gate.add(bar);
+      }
+
+      // Sculpted bronze bull head relief
+      const bullHead = new THREE.Mesh(new THREE.SphereGeometry(1.12, 16, 14), bronzeMat);
+      bullHead.scale.set(0.95, 1.05, 0.72);
+      bullHead.position.set(0, 1.65, 0.78);
+      gate.add(bullHead);
+
+      const snout = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.72, 0.65), bronzeMat);
+      snout.position.set(0, 1.18, 1.2);
+      gate.add(snout);
+
+      // Brow ridge & fierce recessed bronze eyes + sweeping curved horns
+      const brow = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.24, 0.38), bronzeMat);
+      brow.position.set(0, 2.08, 1.32);
+      gate.add(brow);
+      for (const side of [-1, 1]) {
+        const socket = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 10), bronzeDarkMat);
+        socket.position.set(side * 0.44, 1.84, 1.32);
+        gate.add(socket);
+
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), bronzeMat);
+        eye.position.set(side * 0.44, 1.84, 1.49);
+        gate.add(eye);
+
+        const hornBase = new THREE.Mesh(new THREE.ConeGeometry(0.3, 1.3, 10), bronzeMat);
+        hornBase.position.set(side * 1.18, 2.38, 1.02);
+        hornBase.rotation.z = -side * 1.02;
+        hornBase.rotation.x = 0.25;
+        gate.add(hornBase);
+
+        const hornTip = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.88, 10), bronzeMat);
+        hornTip.position.set(side * 1.62, 2.95, 1.16);
+        hornTip.rotation.z = -side * 0.28;
+        gate.add(hornTip);
+      }
+
+      // Big hanging bronze nose ring
+      const noseRing = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.1, 10, 20), bronzeMat);
+      noseRing.position.set(0, 0.66, 1.48);
+      gate.add(noseRing);
+
+      // Lush green climbing ivy clusters draped around sides & over top corners
+      for (let i = 0; i < 20; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const leaf = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(0.34 + (i % 3) * 0.12, 0),
+          i % 3 === 0 ? ivyLightMat : ivyMat,
+        );
+        const topSpread = i >= 16 ? (i - 16) * 0.52 : 0;
+        leaf.position.set(
+          i >= 16 ? side * (1.25 - topSpread * 0.35) : side * (1.68 + (i % 4) * 0.28),
+          i >= 16 ? 3.15 + (i % 2) * 0.25 : 0.35 + (i % 5) * 0.72,
+          0.6 + (i % 2) * 0.24,
+        );
+        gate.add(leaf);
+      }
+
+      // Outer stone pillar framing the gate
+      const outer = new THREE.Mesh(new THREE.BoxGeometry(1.75, 4.4, 1.75), stoneMat);
+      outer.position.set(gx < 0 ? -3.6 : 3.6, 1.6, 0);
+      outer.castShadow = true;
+      gate.add(outer);
+
+      tiltGroup.add(gate);
+    };
+    buildBullGate(-7.2);
+    buildBullGate(7.2);
+
+    // Outer courtyard sunlit green meadow ground (visual backdrop below the drop-off!)
+    const meadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(240, 240),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, map: grassTex, roughness: 0.92 }),
+    );
+    meadow.rotation.x = -Math.PI * 0.5;
+    meadow.position.y = -1.65;
+    meadow.receiveShadow = true;
+    group.add(meadow);
+
+    // Low outer mossy courtyard garden walls framing the sunlit meadow
+    const outerWalls: Array<[number, number, number, number]> = [
+      [-18.8, 0, 1.2, 26],
+      [18.8, 0, 1.2, 26],
+      [0, -14.2, 39, 1.2],
+      [0, 13.6, 39, 1.2],
+    ];
+    for (const [wx, wz, ww, wd] of outerWalls) {
+      const w = new THREE.Mesh(new THREE.BoxGeometry(ww, 2.2, wd), stoneMat);
+      w.position.set(wx, -0.55, wz);
+      w.receiveShadow = true;
+      group.add(w);
+    }
+    for (const [px, pz] of [
+      [-18.8, -14.2],
+      [18.8, -14.2],
+      [-18.8, 13.6],
+      [18.8, 13.6],
+    ]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(2.1, 3.2, 2.1), stoneMat);
+      col.position.set(px, -0.05, pz);
+      col.castShadow = true;
+      group.add(col);
+    }
+
+    // Teal-blue hanging courtyard banners on wooden poles
+    for (const [bx, bz, rot] of [
+      [-13.8, -8.2, 0.3],
+      [14.2, -3.5, -0.35],
+    ]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 5.2, 8), woodMat);
+      pole.position.set(bx, 1.6, bz);
+      const crossbar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.8, 8), woodMat);
+      crossbar.rotation.z = Math.PI * 0.5;
+      crossbar.rotation.y = rot;
+      crossbar.position.set(bx, 3.9, bz);
+      const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 2.8), bannerMat);
+      flag.position.set(bx, 2.45, bz);
+      flag.rotation.y = rot;
+      group.add(pole, crossbar, flag);
+    }
+
+    // Stylized tall pine/evergreen trees framing the sunlit forest background
+    const buildPineTree = (tx: number, tz: number, scale: number) => {
+      const tree = new THREE.Group();
+      tree.position.set(tx, -1.65, tz);
+      tree.scale.setScalar(scale);
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.52, 3.2, 10), woodMat);
+      trunk.position.y = 1.6;
+      tree.add(trunk);
+      for (let tier = 0; tier < 4; tier++) {
+        const cone = new THREE.Mesh(
+          new THREE.ConeGeometry(2.9 - tier * 0.52, 3.0, 9),
+          tier % 2 === 0 ? pineMat1 : pineMat2,
+        );
+        cone.position.y = 3.2 + tier * 1.85;
+        cone.castShadow = !isSoftwareGl;
+        tree.add(cone);
+      }
+      group.add(tree);
+    };
+    buildPineTree(17.2, -11.2, 1.55);
+    buildPineTree(11.8, -17.5, 1.3);
+    buildPineTree(-17.8, -11.8, 1.45);
+    buildPineTree(-12.5, -17.8, 1.2);
+    buildPineTree(21.5, -2.5, 1.15);
+    buildPineTree(-22.0, -3.2, 1.25);
+
+    // Movable wooden toy crates inside the courtyard for smashing & throwing
+    const crateMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: crateTex,
+      roughness: 0.72,
+    });
+    for (const [cx, cz] of [
+      [-9.8, 4.0],
+      [9.8, 4.0],
+      [-9.6, -4.6],
+      [9.6, -4.6],
+    ]) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(1.12, 1.12, 1.12), crateMat);
+      m.position.set(cx, 0.56, cz);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      const sh = new THREE.Mesh(
+        new THREE.CircleGeometry(0.95, 18),
+        new THREE.MeshBasicMaterial({
+          map: propShadowTex,
+          transparent: true,
+          opacity: 0.48,
+          depthWrite: false,
+        }),
+      );
+      sh.rotation.x = -Math.PI * 0.5;
+      sh.position.y = -0.535;
+      m.add(sh);
+      tiltGroup.add(m);
+      crates.push({ mesh: m, x: cx, y: 0.56, z: cz, vx: 0, vz: 0, hp: 3, alive: true });
+    }
   }
 
   return {

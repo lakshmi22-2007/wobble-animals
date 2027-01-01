@@ -11,17 +11,43 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const VALID_CHARACTERS = new Set(['corgi', 'duck', 'cat', 'bunny']);
-const VALID_MAPS = new Set(['toy_ring', 'broken_arrow', 'typhoon']);
+const VALID_CHARACTERS = new Set([
+  'dino',
+  'corgi',
+  'tiger',
+  'cat',
+  'otter',
+  'moose',
+  'duck',
+  'croc',
+  'bunny',
+  'pig',
+]);
+const VALID_MAPS = new Set(['toy_ring', 'broken_arrow', 'typhoon', 'ruins']);
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_ROOMS = 100;
 const MAX_PLAYERS = 4;
+const MIN_ROUNDS = 3;
+const MAX_ROUNDS = 10;
+const DEFAULT_ROUNDS = 5;
+
+type CharacterIdServer =
+  | 'dino'
+  | 'corgi'
+  | 'tiger'
+  | 'cat'
+  | 'otter'
+  | 'moose'
+  | 'duck'
+  | 'croc'
+  | 'bunny'
+  | 'pig';
 
 interface LobbyPlayer {
   id: string;
   slot: 1 | 2 | 3 | 4;
   name: string;
-  characterId: 'corgi' | 'duck' | 'cat' | 'bunny';
+  characterId: CharacterIdServer;
   isHost: boolean;
   ws: WebSocket;
 }
@@ -29,7 +55,8 @@ interface LobbyPlayer {
 interface RoomState {
   code: string;
   hostId: string;
-  mapId: 'toy_ring' | 'broken_arrow' | 'typhoon';
+  mapId: 'toy_ring' | 'broken_arrow' | 'typhoon' | 'ruins';
+  totalRounds: number;
   status: 'lobby' | 'playing';
   players: LobbyPlayer[];
   createdAt: number;
@@ -48,6 +75,12 @@ function sanitizeRoomCode(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const code = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
   return code.length >= 4 && code.length <= 6 ? code : null;
+}
+
+function sanitizeTotalRounds(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_ROUNDS;
+  return Math.max(MIN_ROUNDS, Math.min(MAX_ROUNDS, Math.round(n)));
 }
 
 function generateRoomCode(): string {
@@ -72,6 +105,7 @@ function serializeRoom(room: RoomState) {
     code: room.code,
     hostId: room.hostId,
     mapId: room.mapId,
+    totalRounds: room.totalRounds,
     status: room.status,
     players: room.players.map((p) => ({
       id: p.id,
@@ -205,10 +239,13 @@ async function startServer() {
           : 'toy_ring';
         const name = sanitizeName(msg.name, 'Player 1');
 
+        const totalRounds = sanitizeTotalRounds(msg.totalRounds);
+
         const room: RoomState = {
           code,
           hostId: playerId,
           mapId,
+          totalRounds,
           status: 'lobby',
           players: [{ id: playerId, slot: 1, name, characterId, isHost: true, ws }],
           createdAt: Date.now(),
@@ -284,6 +321,16 @@ async function startServer() {
           return;
         }
         room.mapId = String(msg.mapId) as RoomState['mapId'];
+        broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
+        return;
+      }
+
+      if (type === 'set_rounds') {
+        if (room.hostId !== playerId) {
+          sendJson(ws, { type: 'error', message: 'Only the party host can change the round count.' });
+          return;
+        }
+        room.totalRounds = sanitizeTotalRounds(msg.totalRounds);
         broadcastRoom(room, { type: 'room_update', room: serializeRoom(room) });
         return;
       }

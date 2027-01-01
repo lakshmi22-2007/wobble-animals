@@ -398,3 +398,38 @@ export function evaluateRoundOutcome(
     matchWinnerId,
   };
 }
+
+/** Clamps match length strictly to the editable 3–10 round range. */
+export function clampTotalRounds(raw: number): number {
+  if (!Number.isFinite(raw)) return PHYSICS_CONFIG.totalRounds;
+  return Math.max(
+    PHYSICS_CONFIG.minRounds,
+    Math.min(PHYSICS_CONFIG.maxRounds, Math.round(raw)),
+  );
+}
+
+/** Randomly selects distinct characters not already taken by human players. */
+export function pickDistinctBotCharacters<T extends string>(
+  taken: readonly T[],
+  allCharacters: readonly T[],
+  count: number,
+  rng: () => number = Math.random,
+): T[] {
+  const takenSet = new Set<T>(taken);
+  const pool = allCharacters.filter((id) => !takenSet.has(id));
+  // Fisher-Yates shuffle
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const picked: T[] = [];
+  for (let i = 0; i < count; i++) {
+    if (i < pool.length) {
+      picked.push(pool[i]);
+    } else {
+      picked.push(allCharacters[i % allCharacters.length]);
+    }
+  }
+  return picked;
+}
+

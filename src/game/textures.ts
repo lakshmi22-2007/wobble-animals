@@ -83,13 +83,210 @@ export function createTabbyFurTexture(anisotropy = 4): THREE.CanvasTexture {
 export function createOtterFurTexture(anisotropy = 4): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(256);
   const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0.0, '#f2e6cc');
-  grad.addColorStop(0.32, '#dcc59e');
-  grad.addColorStop(0.62, '#8a6c54');
-  grad.addColorStop(1.0, '#5a4334');
+  grad.addColorStop(0.0, '#d8c2a5');
+  grad.addColorStop(0.35, '#b89674');
+  grad.addColorStop(0.75, '#8c6b50');
+  grad.addColorStop(1.0, '#6e523c');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 256);
   return finalizeTexture(canvas, true, 1, 1, anisotropy);
+}
+
+/** Bold orange-and-brown plush tiger stripes texture for Tiger. */
+export function createTigerFurTexture(anisotropy = 4): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256);
+  ctx.fillStyle = '#f29032';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Dark chocolate tapered tiger stripes across head, cheeks & back
+  ctx.fillStyle = '#3d2210';
+  const rows = [22, 62, 104, 146, 188, 228];
+  for (let idx = 0; idx < rows.length; idx++) {
+    const y = rows[idx];
+    const phase = idx % 2 === 0 ? 0 : 18;
+    ctx.beginPath();
+    ctx.moveTo(0, y - 5);
+    ctx.quadraticCurveTo(64 + phase, y + 10, 128, y - 2);
+    ctx.quadraticCurveTo(192 - phase, y - 14, 256, y + 4);
+    ctx.lineTo(256, y + 16);
+    ctx.quadraticCurveTo(192 - phase, y - 2, 128, y + 11);
+    ctx.quadraticCurveTo(64 + phase, y + 22, 0, y + 8);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // Subtle forehead chevron highlight
+  ctx.fillStyle = '#ffbe6e';
+  ctx.globalAlpha = 0.25;
+  ctx.fillRect(0, 84, 256, 14);
+  ctx.globalAlpha = 1;
+  return finalizeTexture(canvas, true, 1, 1, anisotropy);
+}
+
+/** Black bandana texture with a crisp tiny white skull emblem for Punk Pig. */
+export function createSkullBandanaTexture(anisotropy = 4): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256);
+  ctx.fillStyle = '#1b1d24';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle fabric stitch line
+  ctx.strokeStyle = '#363b47';
+  ctx.lineWidth = 4;
+  ctx.setLineDash([12, 10]);
+  ctx.strokeRect(10, 10, 236, 236);
+  ctx.setLineDash([]);
+
+  // Cute tiny white skull emblem centered
+  ctx.fillStyle = '#f8f9fc';
+  ctx.beginPath();
+  ctx.arc(128, 114, 42, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillRect(102, 134, 52, 34);
+  ctx.fillStyle = '#1b1d24';
+  ctx.beginPath();
+  ctx.arc(112, 116, 11, 0, Math.PI * 2);
+  ctx.arc(144, 116, 11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(128, 128);
+  ctx.lineTo(122, 140);
+  ctx.lineTo(134, 140);
+  ctx.closePath();
+  ctx.fill();
+  // Teeth slots
+  ctx.fillRect(114, 152, 5, 16);
+  ctx.fillRect(126, 152, 5, 16);
+  ctx.fillRect(138, 152, 5, 16);
+
+  return finalizeTexture(canvas, true, 1, 1, anisotropy);
+}
+
+/** Sunlit weathered limestone flagstone floor with lush green moss in the seams for Mossy Ruins. */
+export function createMossyStoneTileTexture(anisotropy = 4): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512);
+  // Rich chartreuse-green mossy mortar base
+  ctx.fillStyle = '#689932';
+  ctx.fillRect(0, 0, 512, 512);
+
+  let seed = 4099;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  const cols = 4;
+  const rows = 4;
+  const tileW = 512 / cols;
+  const tileH = 512 / rows;
+
+  const stoneTones = ['#b4baa9', '#a8b09e', '#9fa694', '#bcc2b2', '#adb4a3'];
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const gap = 5 + rand() * 3.5;
+      const x = c * tileW + gap;
+      const y = r * tileH + gap;
+      const w = tileW - gap * 2;
+      const h = tileH - gap * 2;
+
+      // Grounded dark moss shadow inside seam
+      ctx.fillStyle = '#4c7521';
+      ctx.fillRect(x + 2, y + 3, w, h);
+
+      ctx.fillStyle = stoneTones[Math.floor(rand() * stoneTones.length)];
+      ctx.fillRect(x, y, w, h);
+
+      // Soft warm sunlit top-left highlight & deeper bottom-right bevel
+      ctx.fillStyle = 'rgba(255,252,232,0.22)';
+      ctx.fillRect(x, y, w, 5);
+      ctx.fillRect(x, y, 5, h);
+      ctx.fillStyle = 'rgba(62,70,56,0.24)';
+      ctx.fillRect(x, y + h - 6, w, 6);
+      ctx.fillRect(x + w - 5, y, 5, h);
+
+      // Subtle weathered speckles & moss tufts creeping onto edges
+      for (let m = 0; m < 6; m++) {
+        if (rand() < 0.7) {
+          ctx.fillStyle = rand() < 0.5 ? 'rgba(104,158,48,0.5)' : 'rgba(78,124,36,0.44)';
+          ctx.beginPath();
+          ctx.arc(x + rand() * w, y + (rand() < 0.5 ? 4 : h - 4), 5 + rand() * 10, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      // Subtle limestone surface grain
+      ctx.fillStyle = 'rgba(70,76,64,0.08)';
+      for (let d = 0; d < 6; d++) {
+        ctx.fillRect(x + 8 + rand() * (w - 16), y + 8 + rand() * (h - 16), 3 + rand() * 8, 2 + rand() * 5);
+      }
+    }
+  }
+  return finalizeTexture(canvas, true, 3.2, 2.2, anisotropy);
+}
+
+/** Weathered carved limestone pillar texture with bold ancient rune glyphs. */
+export function createRunePillarTexture(anisotropy = 4): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256);
+  ctx.fillStyle = '#adb3a4';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Horizontal weathered stone bands
+  ctx.fillStyle = '#8b9282';
+  ctx.fillRect(0, 0, 256, 20);
+  ctx.fillRect(0, 118, 256, 12);
+  ctx.fillRect(0, 236, 256, 20);
+
+  // Rich moss gradient creeping up the base
+  const moss = ctx.createLinearGradient(0, 175, 0, 256);
+  moss.addColorStop(0, 'rgba(94,146,42,0)');
+  moss.addColorStop(1, 'rgba(94,146,42,0.72)');
+  ctx.fillStyle = moss;
+  ctx.fillRect(0, 175, 256, 81);
+
+  // Bold recessed carved sun / totem face panel
+  ctx.strokeStyle = '#687061';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(38, 30, 180, 188);
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(128, 92, 34, 0, Math.PI * 2);
+  ctx.stroke();
+  // Sun rays
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(128 + Math.cos(a) * 38, 92 + Math.sin(a) * 38);
+    ctx.lineTo(128 + Math.cos(a) * 52, 92 + Math.sin(a) * 52);
+    ctx.stroke();
+  }
+  // Lower totem geometric motif
+  ctx.strokeRect(72, 146, 112, 52);
+  ctx.beginPath();
+  ctx.moveTo(128, 146);
+  ctx.lineTo(128, 198);
+  ctx.moveTo(72, 172);
+  ctx.lineTo(184, 172);
+  ctx.stroke();
+
+  return finalizeTexture(canvas, true, 1, 1, anisotropy);
+}
+
+/** Lush sunlit meadow grass surrounding the Mossy Ruins courtyard. */
+export function createMeadowGrassTexture(anisotropy = 4): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512);
+  ctx.fillStyle = '#6ba338';
+  ctx.fillRect(0, 0, 512, 512);
+
+  let seed = 8821;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  for (let i = 0; i < 72; i++) {
+    ctx.fillStyle = rand() < 0.48 ? 'rgba(136,192,62,0.42)' : 'rgba(66,114,34,0.34)';
+    ctx.beginPath();
+    ctx.ellipse(rand() * 512, rand() * 512, 24 + rand() * 48, 14 + rand() * 28, rand() * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return finalizeTexture(canvas, true, 6, 6, anisotropy);
 }
 
 /** Riveted silver aircraft wing panel texture for Broken Arrow. */

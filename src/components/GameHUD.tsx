@@ -136,7 +136,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       s.isLocalPlayer ? 'text-[#ffe454]' : 'text-white/85'
                     }`}
                   >
-                    {s.isLocalPlayer ? 'YOU' : s.name.slice(0, 5)}
+                    {s.isLocalPlayer ? 'YOU' : s.name.split(' ').slice(-1)[0].slice(0, 6)}
                   </span>
                 </div>
                 <span className="font-mono text-sm font-extrabold tabular-nums leading-tight mt-0.5">

@@ -12,6 +12,7 @@ export interface OnlineRoomInfo {
   code: string;
   hostId: string;
   mapId: MapId;
+  totalRounds: number;
   status: 'lobby' | 'playing';
   players: OnlinePlayerInfo[];
 }
@@ -63,6 +64,7 @@ export interface SyncedMatchState {
   phase: GamePhase;
   mapId: MapId;
   roundNumber: number;
+  totalRounds: number;
   countdownTimer: number;
   roundElapsed: number;
   shrinkRatio: number;
@@ -185,8 +187,8 @@ export class PartyNetClient {
     this.connect();
   }
 
-  public createRoom(name: string, characterId: CharacterId, mapId: MapId): void {
-    this.send({ type: 'create_room', name, characterId, mapId });
+  public createRoom(name: string, characterId: CharacterId, mapId: MapId, totalRounds: number): void {
+    this.send({ type: 'create_room', name, characterId, mapId, totalRounds });
   }
 
   public joinRoom(code: string, name: string, characterId: CharacterId): void {
@@ -199,6 +201,10 @@ export class PartyNetClient {
 
   public setMap(mapId: MapId): void {
     this.send({ type: 'set_map', mapId });
+  }
+
+  public setTotalRounds(totalRounds: number): void {
+    this.send({ type: 'set_rounds', totalRounds });
   }
 
   public startMatch(): void {
