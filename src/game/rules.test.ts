@@ -15,6 +15,11 @@ import {
   stepStamina,
 } from './rules';
 import { DEFAULT_CONTROLS, findKeyConflict, formatKeyCode } from './controls';
+import {
+  DEFAULT_AUDIO_SETTINGS,
+  sanitizeAudioSettings,
+  shouldPlayWithCooldown,
+} from './audioConfig';
 import { CHARACTERS, MAP_MAP, PHYSICS_CONFIG, WEAPONS, type FighterPhysicsState } from './types';
 
 function makeFighter(overrides: Partial<FighterPhysicsState> = {}): FighterPhysicsState {
@@ -256,5 +261,32 @@ test('all 12 toy equipment items define valid unique stats and deal damage on im
     assert.ok(hit.damage > 0, `${w.id} should deal damage`);
   }
 });
+
+test('audio settings clamp volume bounds and fall back cleanly for invalid presets', () => {
+  const clean = sanitizeAudioSettings({
+    muted: 1,
+    sfxVolume: 1.8,
+    musicVolume: -0.4,
+    preset: 'invalid_preset',
+  });
+  assert.equal(clean.muted, true);
+  assert.equal(clean.sfxVolume, 1);
+  assert.equal(clean.musicVolume, 0);
+  assert.equal(clean.preset, DEFAULT_AUDIO_SETTINGS.preset);
+
+  const retro = sanitizeAudioSettings({ muted: false, sfxVolume: 0.55, musicVolume: 0.25, preset: 'retro' });
+  assert.equal(retro.preset, 'retro');
+  assert.equal(retro.sfxVolume, 0.55);
+  assert.equal(retro.musicVolume, 0.25);
+});
+
+test('sound cooldown rate limiter blocks stacked rapid hits within 60ms window', () => {
+  const map = new Map<string, number>();
+  assert.equal(shouldPlayWithCooldown(map, 'hit_pan', 1000, 60), true);
+  assert.equal(shouldPlayWithCooldown(map, 'hit_pan', 1030, 60), false);
+  assert.equal(shouldPlayWithCooldown(map, 'jump', 1030, 60), true);
+  assert.equal(shouldPlayWithCooldown(map, 'hit_pan', 1065, 60), true);
+});
+
 
 

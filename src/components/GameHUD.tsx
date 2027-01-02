@@ -1,14 +1,16 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Crown, LogOut, Pause, RotateCcw, Volume2, VolumeX, Zap } from 'lucide-react';
 import { type HudSnapshot, MAP_MAP, WEAPON_MAP, type WeaponId } from '../game/types';
+import { type AudioSettings } from '../game/audioConfig';
 import { type ControlConfig, formatPlayerControlsSummary } from '../game/controls';
 import { CHARACTER_PORTRAITS } from './CharacterPortraits';
+import { AudioSettingsPopover } from './AudioSettingsPopover';
 
 interface GameHUDProps {
   hud: HudSnapshot;
-  muted: boolean;
+  audioSettings: AudioSettings;
   controls: ControlConfig;
-  onToggleMute: () => void;
+  onChangeAudioSettings: (next: AudioSettings, preview?: boolean) => void;
   onTogglePause: () => void;
   onRestart: () => void;
   onLeaveOnline: () => void;
@@ -81,13 +83,15 @@ const WeaponMiniIcon: React.FC<{ weaponId: WeaponId | null }> = ({ weaponId }) =
 
 export const GameHUD: React.FC<GameHUDProps> = ({
   hud,
-  muted,
+  audioSettings,
   controls,
-  onToggleMute,
+  onChangeAudioSettings,
   onTogglePause,
   onRestart,
   onLeaveOnline,
 }) => {
+  const [audioOpen, setAudioOpen] = useState(false);
+  const muted = audioSettings.muted;
   const mapSpec = MAP_MAP[hud.mapId];
   const weaponName = hud.playerWeapon ? WEAPON_MAP[hud.playerWeapon].name : 'Fists';
   const p2WeaponName = hud.player2Weapon ? WEAPON_MAP[hud.player2Weapon].name : 'Fists';
@@ -250,20 +254,37 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       </div>
 
-      {/* Top-Right: Matching Cream Toy Utility Controls */}
+      {/* Top-Right: Matching Cream Toy Utility Controls + Live Audio Popover */}
       <div className="absolute top-4 right-4 flex items-center gap-2 pointer-events-auto">
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onToggleMute();
-          }}
-          className="w-10 h-10 rounded-[14px] bg-[#fff9ec]/96 border-2 border-[#25364a]/90 text-[#1f2f42] hover:bg-[#fff0b3] flex items-center justify-center cursor-pointer shadow-[0_4px_0_rgba(37,54,74,0.22)] active:translate-y-0.5 transition-all"
-        >
-          {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-        </button>
+        <div className="relative">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-audio-trigger="true"
+            aria-label="Audio settings"
+            aria-expanded={audioOpen}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setAudioOpen((prev) => !prev);
+            }}
+            className={`w-10 h-10 rounded-[14px] border-2 border-[#25364a]/90 flex items-center justify-center cursor-pointer shadow-[0_4px_0_rgba(37,54,74,0.22)] active:translate-y-0.5 transition-all ${
+              audioOpen
+                ? 'bg-[#ffe454] text-[#1f2f42]'
+                : muted
+                ? 'bg-[#ffe4e0] text-[#b83226] hover:bg-[#ffd4ce]'
+                : 'bg-[#fff9ec]/96 text-[#1f2f42] hover:bg-[#fff0b3]'
+            }`}
+          >
+            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+          {audioOpen && (
+            <AudioSettingsPopover
+              settings={audioSettings}
+              onChange={onChangeAudioSettings}
+              onClose={() => setAudioOpen(false)}
+            />
+          )}
+        </div>
         {!isOnline ? (
           <>
             <button

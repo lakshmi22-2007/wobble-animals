@@ -1,11 +1,15 @@
-import React from 'react';
-import { Crown, Home, Keyboard, Play, RotateCcw, Trophy } from 'lucide-react';
+import React, { useState } from 'react';
+import { Crown, Home, Keyboard, Play, RotateCcw, Trophy, Volume2 } from 'lucide-react';
 import type { HudSnapshot, ScoreboardEntry } from '../game/types';
+import type { AudioSettings } from '../game/audioConfig';
 import { CHARACTER_PORTRAITS } from './CharacterPortraits';
+import { AudioSettingsControls } from './AudioSettingsPopover';
 
 interface GameModalsProps {
   hud: HudSnapshot;
   isOnlineHost: boolean;
+  audioSettings: AudioSettings;
+  onChangeAudioSettings: (next: AudioSettings, preview?: boolean) => void;
   onResume: () => void;
   onRestart: () => void;
   onOpenControls: () => void;
@@ -22,33 +26,58 @@ const PLACE_STYLES = [
 export const GameModals: React.FC<GameModalsProps> = ({
   hud,
   isOnlineHost,
+  audioSettings,
+  onChangeAudioSettings,
   onResume,
   onRestart,
   onOpenControls,
   onPlayAgain,
   onReturnTitle,
 }) => {
+  const [showPauseAudio, setShowPauseAudio] = useState(false);
+
   if (hud.phase === 'paused') {
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/50 p-4">
-        <div className="w-full max-w-sm rounded-3xl bg-[#fff6df] p-7 text-[#45240a] shadow-2xl text-center">
+        <div className="w-full max-w-sm rounded-3xl bg-[#fff6df] border-[3px] border-[#25364a] p-6 text-[#1f2f42] shadow-[0_10px_0_rgba(37,54,74,0.28)] text-center">
           <h2 className="font-display text-4xl font-bold tracking-tight">Paused</h2>
-          <p className="mt-1 text-sm font-bold text-[#855228]">
+          <p className="mt-1 text-sm font-bold text-[#7c562e]">
             Round {hud.roundNumber} / {hud.totalRounds} · {hud.aliveCount} alive
           </p>
-          <div className="mt-6 flex flex-col gap-2.5">
+          <div className="mt-5 flex flex-col gap-2.5">
             <button
               type="button"
               onClick={onResume}
-              className="flex items-center justify-center gap-2 rounded-full bg-[#ff6f4a] px-6 py-3 font-display text-lg font-bold text-white shadow-[0_4px_0_#c24426] hover:bg-[#f25d37] cursor-pointer"
+              className="flex items-center justify-center gap-2 rounded-full bg-[#ff6f4a] border-2 border-[#9d3317] px-6 py-3 font-display text-lg font-bold text-white shadow-[0_4px_0_#9d3317] hover:bg-[#f25d37] cursor-pointer"
             >
               <Play className="w-5 h-5 fill-current" />
               Resume
             </button>
             <button
               type="button"
+              aria-expanded={showPauseAudio}
+              onClick={() => setShowPauseAudio((v) => !v)}
+              className={`flex items-center justify-center gap-2 rounded-full px-6 py-2.5 font-bold cursor-pointer border-2 transition-colors ${
+                showPauseAudio
+                  ? 'bg-[#ffe454] border-[#25364a] text-[#1f2f42]'
+                  : 'bg-[#fff9ec] border-[#d8ceb9] text-[#22354d] hover:bg-[#f5ebd4]'
+              }`}
+            >
+              <Volume2 className="w-4 h-4" />
+              Sound Settings
+            </button>
+            {showPauseAudio && (
+              <div className="rounded-2xl bg-[#fffdf7] border-2 border-[#dfd5c3] p-3.5">
+                <AudioSettingsControls
+                  settings={audioSettings}
+                  onChange={onChangeAudioSettings}
+                />
+              </div>
+            )}
+            <button
+              type="button"
               onClick={onOpenControls}
-              className="flex items-center justify-center gap-2 rounded-full bg-[#e6eef7] px-6 py-3 font-bold text-[#22354d] hover:bg-[#d3e2f2] cursor-pointer"
+              className="flex items-center justify-center gap-2 rounded-full bg-[#e6eef7] px-6 py-2.5 font-bold text-[#22354d] hover:bg-[#d3e2f2] cursor-pointer"
             >
               <Keyboard className="w-4 h-4" />
               Controls
@@ -56,7 +85,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
             <button
               type="button"
               onClick={onRestart}
-              className="flex items-center justify-center gap-2 rounded-full bg-[#f0e0ba] px-6 py-3 font-bold text-[#5d3310] hover:bg-[#e5d2a4] cursor-pointer"
+              className="flex items-center justify-center gap-2 rounded-full bg-[#f0e0ba] px-6 py-2.5 font-bold text-[#5d3310] hover:bg-[#e5d2a4] cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
               Restart Round
@@ -64,7 +93,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
             <button
               type="button"
               onClick={onReturnTitle}
-              className="flex items-center justify-center gap-2 rounded-full px-6 py-2.5 font-bold text-[#855228] hover:bg-[#f0e0ba]/60 cursor-pointer"
+              className="flex items-center justify-center gap-2 rounded-full px-6 py-2 font-bold text-[#855228] hover:bg-[#f0e0ba]/60 cursor-pointer"
             >
               <Home className="w-4 h-4" />
               Character Select

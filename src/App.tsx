@@ -8,6 +8,7 @@ import {
   PHYSICS_CONFIG,
 } from './game/types';
 import { clampTotalRounds } from './game/rules';
+import { type AudioSettings, loadAudioSettings, saveAudioSettings } from './game/audioConfig';
 import { type ControlConfig, loadControls } from './game/controls';
 import { type OnlineRoomInfo, PartyNetClient } from './game/net';
 import { TitleShowcase } from './components/TitleShowcase';
@@ -85,7 +86,7 @@ export default function App() {
   const [selectedMode, setSelectedMode] = useState<GameMode>('1p');
   const [selectedMap, setSelectedMap] = useState<MapId>('toy_ring');
   const [totalRounds, setTotalRounds] = useState<number>(() => loadTotalRounds());
-  const [muted, setMuted] = useState(false);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => loadAudioSettings());
 
   const [controls, setControls] = useState<ControlConfig>(() => loadControls());
   const [showControls, setShowControls] = useState(false);
@@ -123,6 +124,10 @@ export default function App() {
     });
     engine.setControls(controlsRef.current);
     engine.setTotalRounds(totalRoundsRef.current);
+    engine.setAudioSettings(loadAudioSettings());
+    engine.onAudioSettingsChange = (next) => {
+      setAudioSettings(next);
+    };
     engineRef.current = engine;
 
     const params = new URLSearchParams(window.location.search);
@@ -312,10 +317,14 @@ export default function App() {
     engineRef.current?.returnToTitle();
   };
 
-  const handleToggleMute = () => {
-    const next = !muted;
-    setMuted(next);
-    engineRef.current?.setMuted(next);
+  const handleChangeAudioSettings = (next: AudioSettings, preview = false) => {
+    setAudioSettings(next);
+    saveAudioSettings(next);
+    engineRef.current?.unlockAudio();
+    engineRef.current?.setAudioSettings(next);
+    if (preview) {
+      engineRef.current?.previewAudioPreset();
+    }
   };
 
   const handleOpenMultiplayer = () => {
@@ -367,9 +376,9 @@ export default function App() {
       {(hud.phase === 'countdown' || hud.phase === 'playing' || hud.phase === 'paused') && (
         <GameHUD
           hud={hud}
-          muted={muted}
+          audioSettings={audioSettings}
           controls={controls}
-          onToggleMute={handleToggleMute}
+          onChangeAudioSettings={handleChangeAudioSettings}
           onTogglePause={() => engineRef.current?.togglePause()}
           onRestart={() => engineRef.current?.restartRound()}
           onLeaveOnline={handleLeaveOnline}
@@ -379,6 +388,8 @@ export default function App() {
       <GameModals
         hud={hud}
         isOnlineHost={isOnlineHost}
+        audioSettings={audioSettings}
+        onChangeAudioSettings={handleChangeAudioSettings}
         onResume={() => engineRef.current?.togglePause()}
         onRestart={() => engineRef.current?.restartRound()}
         onOpenControls={() => setShowControls(true)}

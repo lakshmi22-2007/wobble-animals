@@ -45,6 +45,7 @@ import {
 } from './weaponModels';
 import { type ArenaBundle, buildArena } from './arenas';
 import { GameAudio } from './audio';
+import { type AudioSettings, saveAudioSettings } from './audioConfig';
 import { type ControlConfig, loadControls } from './controls';
 import { buildWinnerPodium, type PodiumBundle } from './podium';
 import type {
@@ -394,8 +395,25 @@ export class WobbleAnimalsEngine {
     this.loop();
   }
 
+  public onAudioSettingsChange?: (settings: AudioSettings) => void;
+
   public setMuted(muted: boolean): void {
-    this.audio.muted = muted;
+    const next = { ...this.audio.getSettings(), muted };
+    this.audio.setSettings(next);
+    saveAudioSettings(next);
+  }
+
+  public setAudioSettings(settings: AudioSettings): void {
+    this.audio.setSettings(settings);
+  }
+
+  public previewAudioPreset(): void {
+    this.audio.unlock();
+    this.audio.playPresetPreview();
+  }
+
+  public unlockAudio(): void {
+    this.audio.unlock();
   }
 
   public setSelectedCharacter(id: CharacterId): void {
@@ -773,11 +791,15 @@ export class WobbleAnimalsEngine {
       case 'jump': this.audio.playJump(); break;
       case 'hit': this.audio.playHit(null, false); break;
       case 'hit_pan': this.audio.playHit('pan', true); break;
+      case 'dropkick_whoosh': this.audio.playDropkickWhoosh(); break;
+      case 'dropkick_hit': this.audio.playHit('dropkick', true); break;
       case 'ko': this.audio.playKO(); break;
       case 'explosion': this.audio.playExplosion(); break;
       case 'victory': this.audio.playVictory(); break;
       case 'boing': this.audio.playBumperBoing(); break;
       case 'pickup': this.audio.playPickup(); break;
+      case 'grab': this.audio.playGrab(); break;
+      case 'throw': this.audio.playThrow(); break;
     }
   }
 
@@ -841,6 +863,7 @@ export class WobbleAnimalsEngine {
     if (typeof document !== 'undefined') {
       document.body.dataset.state = state;
     }
+    this.audio.setMusicPlaying(state === 'playing');
   }
 
   private rebuildArena(): void {
@@ -1303,7 +1326,10 @@ export class WobbleAnimalsEngine {
     this.keys.add(code);
 
     if (code === 'KeyM') {
-      this.audio.muted = !this.audio.muted;
+      const next = { ...this.audio.getSettings(), muted: !this.audio.muted };
+      this.audio.setSettings(next);
+      saveAudioSettings(next);
+      this.onAudioSettingsChange?.(next);
     } else if (code === 'Escape' || code === 'KeyP') {
       if (this.phase === 'playing' || this.phase === 'countdown' || this.phase === 'paused') {
         this.togglePause();
@@ -2000,6 +2026,10 @@ export class WobbleAnimalsEngine {
         if (s.grounded && fe.dustTimer <= 0) {
           fe.dustTimer = 0.2;
           this.spawnParticles(s.x, 0.08, s.z, 2, onIce ? 0xe0f8ff : 0xfff5e0, 1.3, 0.35, 0.65);
+          if (s.isLocalPlayer) {
+            const speed = Math.hypot(s.vx, s.vz);
+            this.audio.playFootstep(Math.min(1, speed / 6.2));
+          }
         }
       }
 
@@ -2023,8 +2053,8 @@ export class WobbleAnimalsEngine {
         s.vz = Math.cos(s.yaw) * PHYSICS_CONFIG.dropkickSpeed;
         s.vy = Math.max(s.vy, PHYSICS_CONFIG.dropkickLift);
         s.grounded = false;
-        this.audio.playJump();
-        this.emitSfx('jump');
+        this.audio.playDropkickWhoosh();
+        this.emitSfx('dropkick_whoosh');
         this.spawnParticles(s.x, s.y + 0.3, s.z, 7, 0xfff5d4, 3.0, 0.4, 0.9);
         if (s.playerSlot === 1) this.dropkickBuffer = 0;
         if (s.playerSlot === 2 && this.mode === '2p') this.p2DropkickBuffer = 0;
@@ -2048,6 +2078,8 @@ export class WobbleAnimalsEngine {
           victim.state.wobbleAmp = 0.85;
         }
         s.grabbedFighterId = null;
+        this.audio.playThrow();
+        this.emitSfx('throw');
       }
     } else if (s.koTimer > 0) {
       const drag = s.grounded ? (onIce ? 0.5 : 4.2) : 0.4;
@@ -2269,7 +2301,8 @@ export class WobbleAnimalsEngine {
       bomb.vz = fwdZ * 14.0;
       bomb.fuseTimer = 2.6;
       bomb.lastBeepSec = 3;
-      this.audio.playPickup();
+      this.audio.playThrow();
+      this.emitSfx('throw');
       return;
     }
 
@@ -2310,8 +2343,8 @@ export class WobbleAnimalsEngine {
         const d = Math.hypot(other.state.x - s.x, other.state.z - s.z);
         if (d < PHYSICS_CONFIG.grabReach) {
           s.grabbedFighterId = other.state.id;
-          this.audio.playPickup();
-          this.emitSfx('pickup');
+          this.audio.playGrab();
+          this.emitSfx('grab');
           return;
         }
       }
@@ -2324,6 +2357,7 @@ export class WobbleAnimalsEngine {
     relSpeed: number,
     weaponId: WeaponId | null,
     isHeavy: boolean,
+    sfxOverride?: string,
   ): void {
     const out = calculateVelocityDamage(relSpeed, weaponId, victim.state.hp, isHeavy);
     if (out.damage <= 0) return;
@@ -2359,8 +2393,9 @@ export class WobbleAnimalsEngine {
       this.showBanner(`KO! ${victim.state.name}`);
       this.spawnParticles(victim.state.x, victim.state.y + 1.1, victim.state.z, 18, 0xffe454, 6.8, 0.72, 1.3);
     } else {
-      this.audio.playHit(weaponId, out.isHeavyHit);
-      this.emitSfx(weaponId === 'pan' ? 'hit_pan' : 'hit');
+      const sfxKey = sfxOverride ?? weaponId;
+      this.audio.playHit(sfxKey, out.isHeavyHit);
+      this.emitSfx(sfxKey === 'pan' ? 'hit_pan' : sfxKey === 'dropkick' ? 'dropkick_hit' : 'hit');
       this.trauma = Math.min(1, this.trauma + (out.isHeavyHit ? 0.28 : 0.12));
       this.spawnParticles(victim.state.x, victim.state.y + 0.9, victim.state.z, 9, 0xffffff, 4.4, 0.42, 0.9);
     }
@@ -2393,10 +2428,10 @@ export class WobbleAnimalsEngine {
           b.state.z += nz * overlap;
 
           if (a.state.dropkickTimer > 0 && b.state.attackCooldown <= 0.3) {
-            this.applyHit(a, b, 13.5, null, true);
+            this.applyHit(a, b, 13.5, null, true, 'dropkick');
             a.state.dropkickTimer = 0;
           } else if (b.state.dropkickTimer > 0 && a.state.attackCooldown <= 0.3) {
-            this.applyHit(b, a, 13.5, null, true);
+            this.applyHit(b, a, 13.5, null, true, 'dropkick');
             b.state.dropkickTimer = 0;
           }
         }
@@ -2817,6 +2852,7 @@ export class WobbleAnimalsEngine {
       this.scene.environment.dispose();
       this.scene.environment = null;
     }
+    this.audio.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
