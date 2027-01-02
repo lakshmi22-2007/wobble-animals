@@ -175,6 +175,9 @@ export class WobbleAnimalsEngine {
   // Showcase stage objects
   private showcaseGroup = new THREE.Group();
   private showcaseRig: ArticulatedCharacterRig | null = null;
+  private showcaseLeftRig: ArticulatedCharacterRig | null = null;
+  private showcaseRightRig: ArticulatedCharacterRig | null = null;
+  private showcaseClouds: THREE.Group[] = [];
   private showcaseFloor: THREE.Mesh;
   private showcasePopScale = 1;
   private pointerNormX = 0;
@@ -365,22 +368,209 @@ export class WobbleAnimalsEngine {
     this.particleMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.particleMesh);
 
-    // Cheerful sky pedestal showcase (framed cleanly above the bottom avatar bar)
+    // Sunny blue-sky slate-wood dock showcase (inspired by classic party brawler key art)
+    const deckCanvas = document.createElement('canvas');
+    deckCanvas.width = 512;
+    deckCanvas.height = 256;
+    const dctx = deckCanvas.getContext('2d');
+    if (dctx) {
+      dctx.fillStyle = '#5a6b82';
+      dctx.fillRect(0, 0, 512, 256);
+      // Perspective-ready planks running front-to-back with crisp dark seams & sunlit tops
+      for (let x = 0; x < 512; x += 64) {
+        const shade = (x / 64) % 3 === 0 ? '#5f718a' : (x / 64) % 3 === 1 ? '#6b7e97' : '#566880';
+        dctx.fillStyle = shade;
+        dctx.fillRect(x, 0, 60, 256);
+        // Subtle sunlit warm edge highlight on left bevel of each plank
+        dctx.fillStyle = 'rgba(255, 232, 184, 0.24)';
+        dctx.fillRect(x, 0, 3, 256);
+        // Dark crisp plank seam gap
+        dctx.fillStyle = 'rgba(22, 34, 52, 0.62)';
+        dctx.fillRect(x + 60, 0, 4, 256);
+      }
+      // Subtle horizontal plank cross-grain / joints
+      dctx.fillStyle = 'rgba(25, 38, 56, 0.14)';
+      dctx.fillRect(0, 126, 512, 3);
+      // Warm horizon sunlight bounce tapering to rich blue-slate foreground
+      const grad = dctx.createLinearGradient(0, 0, 0, 256);
+      grad.addColorStop(0, 'rgba(255, 240, 200, 0.42)');
+      grad.addColorStop(0.28, 'rgba(196, 178, 152, 0.16)');
+      grad.addColorStop(0.65, 'rgba(62, 78, 102, 0.18)');
+      grad.addColorStop(1, 'rgba(38, 52, 72, 0.45)');
+      dctx.fillStyle = grad;
+      dctx.fillRect(0, 0, 512, 256);
+    }
+    const deckTex = new THREE.CanvasTexture(deckCanvas);
+    deckTex.colorSpace = THREE.SRGBColorSpace;
+    deckTex.wrapS = THREE.RepeatWrapping;
+    deckTex.wrapT = THREE.ClampToEdgeWrapping;
+    deckTex.repeat.set(5, 1);
+
     this.showcaseFloor = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.36, 1.5, 0.34, 20),
-      new THREE.MeshStandardMaterial({ color: 0xffd98a, roughness: 0.58 }),
+      new THREE.BoxGeometry(28, 0.5, 10),
+      new THREE.MeshStandardMaterial({ map: deckTex, roughness: 0.72, metalness: 0.12 }),
     );
-    this.showcaseFloor.position.set(1.55, -0.17, 0.2);
+    this.showcaseFloor.position.set(0, -0.25, -0.35);
     this.showcaseFloor.receiveShadow = true;
     this.showcaseGroup.add(this.showcaseFloor);
 
-    const pedRim = new THREE.Mesh(
-      new THREE.TorusGeometry(1.37, 0.08, 8, 22),
-      new THREE.MeshStandardMaterial({ color: 0xff623b, roughness: 0.35 }),
+    // Subtle soft contact shadow ovals under the plushie trio for crisp grounding
+    const contactMat = new THREE.MeshBasicMaterial({
+      color: 0x223249,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+    });
+    const contactGeo = new THREE.CircleGeometry(0.62, 20);
+    const centerShadow = new THREE.Mesh(contactGeo, contactMat);
+    centerShadow.rotation.x = -Math.PI * 0.5;
+    centerShadow.scale.set(1.05, 0.55, 1);
+    centerShadow.position.set(0, 0.008, 0.72);
+    const leftShadow = new THREE.Mesh(contactGeo, contactMat);
+    leftShadow.rotation.x = -Math.PI * 0.5;
+    leftShadow.scale.set(1.25, 0.5, 1);
+    leftShadow.position.set(-1.52, 0.008, -0.18);
+    const rightShadow = new THREE.Mesh(contactGeo, contactMat);
+    rightShadow.rotation.x = -Math.PI * 0.5;
+    rightShadow.scale.set(1.22, 0.5, 1);
+    rightShadow.position.set(1.48, 0.008, -0.24);
+    this.showcaseGroup.add(centerShadow, leftShadow, rightShadow);
+
+    // Subtle front deck bevel trim
+    const deckTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(28, 0.16, 0.34),
+      new THREE.MeshStandardMaterial({ color: 0xe8bc70, roughness: 0.55 }),
     );
-    pedRim.rotation.x = Math.PI * 0.5;
-    pedRim.position.set(1.55, 0.0, 0.2);
-    this.showcaseGroup.add(pedRim);
+    deckTrim.position.set(0, -0.02, 4.48);
+    this.showcaseGroup.add(deckTrim);
+
+    // Fluffy drifting 3D sky clouds
+    const cloudMat = new THREE.MeshBasicMaterial({ color: 0xfefefe, transparent: true, opacity: 0.94 });
+    const cloudGeoA = new THREE.SphereGeometry(1.15, 12, 10);
+    const cloudGeoB = new THREE.SphereGeometry(0.86, 12, 10);
+    const cloudGeoC = new THREE.SphereGeometry(0.68, 10, 8);
+    const cloudCoords: Array<[number, number, number, number]> = [
+      [-6.8, 3.65, -7.8, 1.38],
+      [-2.1, 4.45, -8.8, 1.18],
+      [2.9, 3.95, -8.2, 1.42],
+      [7.3, 3.35, -7.6, 1.25],
+      [-4.6, 1.95, -9.2, 1.05],
+      [5.4, 2.15, -9.0, 1.08],
+    ];
+    this.showcaseClouds = [];
+    for (const [cx, cy, cz, sc] of cloudCoords) {
+      const cGroup = new THREE.Group();
+      const m1 = new THREE.Mesh(cloudGeoA, cloudMat);
+      m1.position.set(0, 0.1, 0);
+      const m2 = new THREE.Mesh(cloudGeoB, cloudMat);
+      m2.position.set(-0.98, -0.16, 0.08);
+      const m3 = new THREE.Mesh(cloudGeoB, cloudMat);
+      m3.position.set(0.95, -0.14, -0.08);
+      const m4 = new THREE.Mesh(cloudGeoC, cloudMat);
+      m4.position.set(0.45, 0.38, -0.05);
+      cGroup.add(m1, m2, m3, m4);
+      cGroup.position.set(cx, cy, cz);
+      cGroup.scale.set(sc * 1.48, sc * 0.72, sc * 0.7);
+      this.showcaseGroup.add(cGroup);
+      this.showcaseClouds.push(cGroup);
+    }
+
+    // 3D Carved Sandstone "WOBBLE ANIMALS" Logo Plaque behind the hero trio
+    const logoCanvas = document.createElement('canvas');
+    logoCanvas.width = 1024;
+    logoCanvas.height = 512;
+    const lctx = logoCanvas.getContext('2d');
+    if (lctx) {
+      lctx.clearRect(0, 0, 1024, 512);
+      // Rounded organic stone slab silhouette
+      lctx.save();
+      lctx.beginPath();
+      lctx.moveTo(155, 72);
+      lctx.quadraticCurveTo(512, 18, 868, 70);
+      lctx.lineTo(918, 224);
+      lctx.lineTo(966, 266);
+      lctx.lineTo(932, 434);
+      lctx.quadraticCurveTo(512, 476, 92, 434);
+      lctx.lineTo(58, 266);
+      lctx.lineTo(106, 224);
+      lctx.closePath();
+
+      // Deep beveled brown bottom lip
+      lctx.save();
+      lctx.translate(0, 20);
+      lctx.fillStyle = '#7c4b1a';
+      lctx.fill();
+      lctx.restore();
+
+      // Golden-tan sandstone gradient fill
+      const stoneGrad = lctx.createLinearGradient(0, 36, 0, 464);
+      stoneGrad.addColorStop(0, '#f1c774');
+      stoneGrad.addColorStop(0.45, '#dc9d49');
+      stoneGrad.addColorStop(1, '#bb772c');
+      lctx.fillStyle = stoneGrad;
+      lctx.fill();
+      lctx.lineWidth = 10;
+      lctx.strokeStyle = '#8b531c';
+      lctx.stroke();
+
+      // Clip interior for subtle rock cracks & warm highlights
+      lctx.clip();
+      lctx.strokeStyle = 'rgba(116, 65, 16, 0.34)';
+      lctx.lineWidth = 5;
+      lctx.lineCap = 'round';
+      const cracks: Array<Array<[number, number]>> = [
+        [[180, 90], [220, 145], [190, 195]],
+        [[840, 100], [800, 160], [835, 220]],
+        [[140, 320], [210, 355], [185, 420]],
+        [[860, 330], [790, 370], [830, 430]],
+        [[510, 62], [535, 115], [500, 155]],
+      ];
+      for (const path of cracks) {
+        lctx.beginPath();
+        lctx.moveTo(path[0][0], path[0][1]);
+        for (let k = 1; k < path.length; k++) lctx.lineTo(path[k][0], path[k][1]);
+        lctx.stroke();
+      }
+      // Subtle top sunlight rim
+      const topRim = lctx.createLinearGradient(0, 28, 0, 130);
+      topRim.addColorStop(0, 'rgba(255,248,218,0.56)');
+      topRim.addColorStop(1, 'rgba(255,248,218,0)');
+      lctx.fillStyle = topRim;
+      lctx.fillRect(0, 0, 1024, 150);
+      lctx.restore();
+
+      // Chunky 3D cream-white "WOBBLE" / "ANIMALS" lettering
+      const drawWord = (text: string, y: number, fontSize: number) => {
+        lctx.font = `900 ${fontSize}px Fredoka, "Arial Black", Impact, sans-serif`;
+        lctx.textAlign = 'center';
+        lctx.textBaseline = 'middle';
+        lctx.lineJoin = 'round';
+        // Thick 3D tan shadow extrusion
+        for (let d = 16; d >= 2; d -= 2) {
+          lctx.fillStyle = d > 8 ? '#874f16' : '#ba7b32';
+          lctx.fillText(text, 512 + d * 0.14, y + d);
+        }
+        lctx.lineWidth = 10;
+        lctx.strokeStyle = '#874f16';
+        lctx.strokeText(text, 512, y);
+        const txtGrad = lctx.createLinearGradient(0, y - fontSize * 0.45, 0, y + fontSize * 0.45);
+        txtGrad.addColorStop(0, '#fffef7');
+        txtGrad.addColorStop(1, '#f3e3ba');
+        lctx.fillStyle = txtGrad;
+        lctx.fillText(text, 512, y);
+      };
+      drawWord('WOBBLE', 178, 178);
+      drawWord('ANIMALS', 346, 186);
+    }
+    const logoTex = new THREE.CanvasTexture(logoCanvas);
+    logoTex.colorSpace = THREE.SRGBColorSpace;
+    logoTex.anisotropy = this.maxAnisotropy;
+    const plaque = new THREE.Mesh(
+      new THREE.PlaneGeometry(6.3, 3.15),
+      new THREE.MeshBasicMaterial({ map: logoTex, transparent: true }),
+    );
+    plaque.position.set(0, 1.98, -1.05);
+    this.showcaseGroup.add(plaque);
 
     this.scene.add(this.showcaseGroup);
     this.setShowcaseCharacter('corgi');
@@ -436,17 +626,62 @@ export class WobbleAnimalsEngine {
   private setShowcaseCharacter(id: CharacterId): void {
     if (this.showcaseRig) {
       this.showcaseGroup.remove(this.showcaseRig.root);
+      disposeObject3D(this.showcaseRig.root);
+      this.showcaseRig = null;
     }
-    const spec = CHARACTER_MAP[id];
-    this.showcaseRig = buildCharacterRig(id, spec.ringColor, this.charTextures);
-    this.showcaseRig.root.position.set(1.55, 0, 0.2);
-    this.showcaseRig.root.rotation.y = -0.36;
-    this.showcaseRig.baseRing.visible = false;
-    this.showcaseGroup.add(this.showcaseRig.root);
-    this.showcasePopScale = 0.78;
+    if (this.showcaseLeftRig) {
+      this.showcaseGroup.remove(this.showcaseLeftRig.root);
+      disposeObject3D(this.showcaseLeftRig.root);
+      this.showcaseLeftRig = null;
+    }
+    if (this.showcaseRightRig) {
+      this.showcaseGroup.remove(this.showcaseRightRig.root);
+      disposeObject3D(this.showcaseRightRig.root);
+      this.showcaseRightRig = null;
+    }
 
-    this.scene.background = new THREE.Color(spec.stageBgTop);
-    this.scene.fog = new THREE.Fog(spec.stageBgBottom, 18, 56);
+    const spec = CHARACTER_MAP[id];
+    // Centered hero plushie holding the iconic toy Frying Pan (paw face angled toward camera!)
+    this.showcaseRig = buildCharacterRig(id, spec.ringColor, this.charTextures);
+    this.showcaseRig.root.position.set(0, 0, 0.72);
+    this.showcaseRig.root.rotation.y = 0.04;
+    this.showcaseRig.baseRing.visible = false;
+    const panMesh = buildWeaponMesh('pan', this.weaponTextures);
+    panMesh.scale.setScalar(1.06);
+    panMesh.position.set(-0.08, 0.64, 0.56);
+    panMesh.rotation.set(-0.08, -0.14, -0.92);
+    this.showcaseRig.root.add(panMesh);
+    // Both arms reaching across the chest to hug the skillet handle
+    this.showcaseRig.rightArmPivot.rotation.set(-0.92, 0.35, -0.42);
+    this.showcaseRig.leftArmPivot.rotation.set(-0.82, -0.25, 0.52);
+    this.showcaseGroup.add(this.showcaseRig.root);
+
+    // Goofy flopped KO'd sidekick tucked snugly on the left under the plaque
+    const leftId: CharacterId = id === 'croc' ? 'dino' : 'croc';
+    this.showcaseLeftRig = buildCharacterRig(leftId, CHARACTER_MAP[leftId].ringColor, this.charTextures);
+    this.showcaseLeftRig.baseRing.visible = false;
+    this.showcaseLeftRig.root.position.set(-1.02, 0.34, -0.18);
+    this.showcaseLeftRig.root.rotation.set(-0.14, 0.28, 1.5);
+    this.showcaseLeftRig.root.scale.setScalar(0.76);
+    this.showcaseLeftRig.leftArmPivot.rotation.z = 0.85;
+    this.showcaseLeftRig.rightArmPivot.rotation.z = -0.55;
+    this.showcaseGroup.add(this.showcaseLeftRig.root);
+
+    // Snoozing plushie sidekick tucked snugly on the right under the plaque
+    const rightId: CharacterId = id === 'otter' ? 'bunny' : 'otter';
+    this.showcaseRightRig = buildCharacterRig(rightId, CHARACTER_MAP[rightId].ringColor, this.charTextures);
+    this.showcaseRightRig.baseRing.visible = false;
+    this.showcaseRightRig.root.position.set(1.0, 0.32, -0.24);
+    this.showcaseRightRig.root.rotation.set(0.14, -0.28, -1.52);
+    this.showcaseRightRig.root.scale.setScalar(0.74);
+    this.showcaseRightRig.rightArmPivot.rotation.z = -0.45;
+    this.showcaseGroup.add(this.showcaseRightRig.root);
+
+    this.showcasePopScale = 0.84;
+
+    // Bright sunny sky background matching classic outdoor arena look
+    this.scene.background = new THREE.Color('#66bff4');
+    this.scene.fog = new THREE.Fog('#c2e8fc', 16, 42);
   }
 
   public setControls(cfg: ControlConfig): void {
@@ -1473,7 +1708,7 @@ export class WobbleAnimalsEngine {
       this.showcasePopScale * (1 + breath),
       this.showcasePopScale * (1 - breath * 0.4),
     );
-    const targetYaw = -0.32 + this.pointerNormX * 0.35;
+    const targetYaw = 0.06 + this.pointerNormX * 0.28;
     this.showcaseRig.root.rotation.y = THREE.MathUtils.damp(
       this.showcaseRig.root.rotation.y,
       targetYaw,
@@ -1482,21 +1717,36 @@ export class WobbleAnimalsEngine {
     );
     this.showcaseRig.headPivot.rotation.y = THREE.MathUtils.damp(
       this.showcaseRig.headPivot.rotation.y,
-      this.pointerNormX * 0.25,
+      this.pointerNormX * 0.22,
       7,
       dt,
     );
     this.showcaseRig.headPivot.rotation.x = THREE.MathUtils.damp(
       this.showcaseRig.headPivot.rotation.x,
-      this.pointerNormY * 0.14,
+      this.pointerNormY * 0.1,
       7,
       dt,
     );
     if (this.showcaseRig.tailPivot) {
-      this.showcaseRig.tailPivot.rotation.y = Math.sin(this.simClock * 5.2) * 0.38;
+      this.showcaseRig.tailPivot.rotation.y = Math.sin(this.simClock * 5.2) * 0.35;
     }
-    this.camera.position.set(0, 1.65, 5.75);
-    this.camera.lookAt(0.25, 0.72, 0);
+    if (this.showcaseLeftRig) {
+      const s = 0.76 + Math.sin(this.simClock * 1.8) * 0.018;
+      this.showcaseLeftRig.root.scale.set(0.76, s, 0.76);
+      this.showcaseLeftRig.headPivot.rotation.z = Math.sin(this.simClock * 2.2) * 0.08;
+    }
+    if (this.showcaseRightRig) {
+      const s = 0.74 + Math.sin(this.simClock * 1.4 + 1.2) * 0.02;
+      this.showcaseRightRig.root.scale.set(0.74, s, 0.74);
+    }
+    for (let i = 0; i < this.showcaseClouds.length; i++) {
+      const c = this.showcaseClouds[i];
+      c.position.x += dt * (0.28 + (i % 3) * 0.08);
+      if (c.position.x > 11) c.position.x = -11;
+    }
+    // Slight camera parallax looking cleanly across the wooden dock into the sunny sky
+    this.camera.position.set(this.pointerNormX * 0.3, 1.24 + this.pointerNormY * -0.08, 5.85);
+    this.camera.lookAt(0, 1.08, 0);
   }
 
   private stepArenaFrame(dt: number): void {
